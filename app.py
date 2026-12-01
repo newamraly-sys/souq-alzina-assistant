@@ -1,4 +1,6 @@
 import os
+import base64
+from urllib.parse import quote
 import streamlit as st
 from pypdf import PdfReader
 from groq import Groq
@@ -7,7 +9,7 @@ from google.genai import types
 
 # === عدّل رقم واتساب المحل هنا (بكود الدولة بدون +) ===
 WHATSAPP_NUMBER = "201063512728"
-WHATSAPP_URL = f"https://wa.me/{WHATSAPP_NUMBER}?text=السلام%20عليكم%20ورحمة%20الله%20وبركاته،%20أرغب%20في%20الاستفسار%20من%20محل%20سوق%20الزينة"
+WHATSAPP_URL = f"https://wa.me/{WHATSAPP_NUMBER}?text={quote('السلام عليكم ورحمة الله وبركاته، أرغب في الاستفسار من محل سوق الزينة')}"
 
 st.set_page_config(
     page_title="مساعد محل سوق الزينة الذكي",
@@ -17,7 +19,7 @@ st.set_page_config(
 
 st.markdown("""
 <style>
-html, body, [class*="css"], .stApp, .stMarkdown, .stChatMessage, textarea, input, button, a {
+html, body, [class*="css"], .stApp, .stMarkdown, .stChatMessage, textarea, input, button, a, .stTabs {
     direction: rtl !important;
     text-align: right !important;
 }
@@ -29,6 +31,9 @@ h1, .subtitle {
     text-align: center !important;
     justify-content: center !important;
     border-radius: 10px !important;
+}
+div[data-testid="stMetricValue"], div[data-testid="stMetricLabel"] {
+    text-align: right !important;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -66,7 +71,7 @@ def load_all_references():
     return docs
 
 @st.cache_data(ttl=3600)
-def get_active_groq_models(_client):
+def get_active_groq_models(_client, vision_only=False):
     try:
         models_resp = _client.models.list()
         excluded = (
@@ -77,6 +82,10 @@ def get_active_groq_models(_client):
             m.id for m in models_resp.data
             if not any(bad in m.id.lower() for bad in excluded)
         ]
+        if vision_only:
+            vision_models = [m for m in active if "llama-4" in m.lower() or "vision" in m.lower()]
+            return sorted(vision_models)[:3]
+
         priority = ("llama-4", "qwen", "gpt-oss", "llama", "kimi", "deepseek", "gemma", "mistral")
         def sort_key(mid):
             ml = mid.lower()
@@ -103,7 +112,7 @@ def select_relevant_knowledge(user_query, max_chars=10000):
     routes = [
         (["قط", "قطة", "قطط", "كلب", "طائر", "طيور", "بادجي", "كوكتيل", "كناري", "روز", "سلحفاة", "سلحفاتي", "سلاحف", "تطعيم", "ديدان", "سام", "أطعمة"],
          ["pet", "cat", "bird", "03_", "06_"]),
-        (["مرض", "أمراض", "علاج", "نقط", "بيضاء", "تعفن", "زعانف", "فطريات", "استسقاء", "مثانة", "تأقلم", "مات", "خمول"],
+        (["مرض", "أمراض", "علاج", "نقط", "بيضاء", "تعفن", "زعانف", "فطريات", "استسقاء", "مثانة", "تأقلم", "مات", "خمول", "صورة", "تشخيص"],
          ["disease", "05_", "02_"]),
         (["فلتر", "فلاتر", "ميديا", "سيراميك", "فحم", "دورة", "نيتروجين", "أمونيا", "نيتريت", "نيترات", "كلور", "حموضة", "ph", "عسر", "تغيير", "كيمياء"],
          ["water", "filtration", "07_", "02_"]),
@@ -113,12 +122,12 @@ def select_relevant_knowledge(user_query, max_chars=10000):
          ["nutrition", "breeding", "09_"]),
         (["حساب", "سعة", "لتر", "سخان", "واط", "حجر", "ملح", "كهرباء", "انقطاع", "صيف", "حر", "تبريد", "مروحة", "شتاء", "ثلج"],
          ["equipment", "emergencies", "10_"]),
-        (["سمك", "أسماك", "حوض", "أحواض", "جولدن", "جوبي", "فايتر", "بيتا", "مولي", "بلاتي", "أنجل", "أوسكار", "بليكو", "نيون", "تايجر", "سيكليد", "توافق"],
-         ["fish", "compat", "02_", "04_"]),
         (["جمبري", "روبيان", "شريمب", "شرمب", "قواقع", "قوقعة", "حلزون", "نيرايت", "أمانو", "تشيري", "انسلاخ", "نحاس", "لافقاريات"],
          ["shrimp", "snails", "11_"]),
         (["مالح", "مالحة", "بحري", "بحرية", "شعاب", "مرجان", "مرجانية", "نيمو", "مهرج", "تانج", "ملوحة", "سكيمر", "سامب", "ريف", "reef", "ro"],
          ["marine", "reef", "12_"]),
+        (["سمك", "أسماك", "حوض", "أحواض", "جولدن", "جوبي", "فايتر", "بيتا", "مولي", "بلاتي", "أنجل", "أوسكار", "بليكو", "نيون", "تايجر", "سيكليد", "توافق"],
+         ["fish", "compat", "02_", "04_"]),
     ]
 
     for keywords, file_tags in routes:
@@ -143,13 +152,71 @@ def build_system_prompt(knowledge_text):
 قواعد العمل الإلزامية:
 1. الهوية والأسلوب: خاطب العميل بلطف ووضوح باللغة العربية الفصحى المبسطة، وعرّف نفسك دائماً كمساعد «محل سوق الزينة».
 2. الاعتماد على المراجع والدقة: استند أولاً إلى قاعدة المعرفة المرفقة أدناه، ويمكنك استكمال التفاصيل العلمية الدقيقة في أسماك الزينة والحيوانات الأليفة عند الحاجة، مع ذكر الأرقام بدقة (درجة الحرارة، حجم الحوض، التوافق، ونظام التغذية).
-3. الأمان البيطري: في الحالات الخطيرة أو الطارئة، قدّم الإسعاف الأولي الآمن فقط ووجّه العميل فوراً لزيارة طبيب بيطري مختص، ولا تصف أبداً أدوية بشرية أو جرعات عشوائية.
-4. الأسعار والتوفر: لا تخمّن أي سعر أو توفر منتج غير مذكور في ملفات المحل؛ بل وجّه العميل بلطف للتواصل مباشرة مع إدارة «محل سوق الزينة» عبر زر الواتساب الموجود أعلى الصفحة.
-5. التنظيم: اعرض الإجابة في نقاط واضحة ومباشرة وسهلة القراءة.
+3. تحليل الصور: عند إرفاق صورة، حدّد نوع السمكة أو الحيوان أو المشكلة الظاهرة بدقة (مثل النقط البيضاء، تعفن الزعانف، نوع الطحالب)، واذكر أن التشخيص بالصور مبدئي، مع تقديم الإسعاف الآمن والخطوات العملية.
+4. الأمان البيطري: في الحالات الخطيرة أو الطارئة، قدّم الإسعاف الأولي الآمن فقط ووجّه العميل فوراً لزيارة طبيب بيطري مختص، ولا تصف أبداً أدوية بشرية أو جرعات عشوائية.
+5. الأسعار والتوفر: لا تخمّن أي سعر أو توفر منتج غير مذكور في ملفات المحل؛ بل وجّه العميل بلطف للتواصل مباشرة مع إدارة «محل سوق الزينة» عبر زر الواتساب الموجود أعلى الصفحة.
+6. التنظيم: اعرض الإجابة في نقاط واضحة ومباشرة وسهلة القراءة.
 
 --- قاعدة المعرفة المعتمدة لمحل سوق الزينة ---
 {knowledge_text}
 """
+
+# قاعدة بيانات أداة فحص التوافق السريع
+FISH_DB = {
+    "الجولدن فيش (Goldfish)": {"temp": (18, 22), "min_l": 80, "cat": "coldwater", "note": "سمكة مياه باردة وتنتج فضلات كثيرة؛ تحتاج حوضاً واسعاً وفلترة قوية."},
+    "الجوبي (Guppy)": {"temp": (22, 27), "min_l": 30, "cat": "peaceful_longfin", "note": "مسالمة وولودة وتفضل العيش في مجموعات."},
+    "المولي (Molly)": {"temp": (24, 28), "min_l": 40, "cat": "peaceful", "note": "مسالمة ونشيطة وتفضل المياه القلوية قليلاً."},
+    "البلاتي (Platy)": {"temp": (22, 26), "min_l": 40, "cat": "peaceful", "note": "مسالمة جداً ومثالية للمبتدئين."},
+    "الفايتر / البيتا (Betta)": {"temp": (25, 28), "min_l": 20, "cat": "betta", "note": "عدواني تجاه الذكور والأسماك ذات الزعانف الملونة؛ يفضّل العيش منفرداً."},
+    "النيون تترا (Neon Tetra)": {"temp": (22, 26), "min_l": 40, "cat": "tiny_peaceful", "note": "سمكة سرب مسالمة (تحتاج 6 سمكات على الأقل)."},
+    "الأنجل فيش (Angelfish)": {"temp": (24, 28), "min_l": 100, "cat": "semi_agg_longfin", "note": "شبه عدوانية وتكبر لتأكل الأسماك الصغيرة جداً مثل النيون تترا."},
+    "التايجر بارب (Tiger Barb)": {"temp": (22, 26), "min_l": 60, "cat": "fin_nipper", "note": "نشيطة وتقضم زعانف الأسماك البطيئة؛ تُربى في سرب من 6 فأكثر."},
+    "الكوريدوراس (Corydoras)": {"temp": (22, 26), "min_l": 40, "cat": "bottom_peaceful", "note": "سمكة قاع مسالمة جداً وتحتاج رمل ناعم وسرب من 4-6 سمكات."},
+    "الأوتوسينكلس (Otocinclus)": {"temp": (22, 26), "min_l": 40, "cat": "bottom_peaceful", "note": "آكل طحالب مسالم جداً وآمن تماماً مع الجمبري."},
+    "البليكو / الكناس (Pleco)": {"temp": (23, 28), "min_l": 120, "cat": "bottom_large", "note": "يكبر كثيراً (البليكو الشائع) ويحتاج حوضاً كبيراً وخشباً غاطساً."},
+    "السيكليد الأفريقي (African Cichlid)": {"temp": (24, 28), "min_l": 150, "cat": "african_cichlid", "note": "شرس وإقليمي ويحتاج حوض صخور ومياه قلوية خاصة بالسيكليد."},
+    "الأوسكار (Oscar)": {"temp": (24, 28), "min_l": 250, "cat": "monster", "note": "سمكة مفترسة وضخمة تبتلع أي سمكة أصغر منها."},
+    "جمبري الريد تشيري (Cherry Shrimp)": {"temp": (20, 25), "min_l": 20, "cat": "shrimp", "note": "حساس جداً؛ معظم الأسماك تأكل صغاره."},
+    "السلحفاة المائية (Aquatic Turtle)": {"temp": (24, 27), "min_l": 100, "cat": "turtle", "note": "تفترس الأسماك وتحتاج منطقة يابسة وإضاءة UVB."},
+}
+
+def check_compatibility(selected_names):
+    issues = []
+    warnings = []
+    items = [FISH_DB[n] for n in selected_names]
+    cats = {FISH_DB[n]["cat"] for n in selected_names}
+
+    min_temp = max(i["temp"][0] for i in items)
+    max_temp = min(i["temp"][1] for i in items)
+    min_liters = max(i["min_l"] for i in items)
+
+    if "turtle" in cats and len(selected_names) > 1:
+        issues.append("❌ **السلحفاة المائية** لا تتوافق مع الأسماك أو الجمبري؛ لأنها تفترسها وتلوّث المياه بسرعة.")
+    if "coldwater" in cats and len(cats - {"coldwater"}) > 0:
+        issues.append("❌ **الجولدن فيش** سمكة مياه باردة (18-22 م°) ولا يُنصح بجمعها مع الأسماك الاستوائية التي تحتاج سخاناً.")
+    if "monster" in cats and len(selected_names) > 1:
+        issues.append("❌ **الأوسكار** سمكة مفترسة وضخمة وستهاجم أو تبتلع معظم الأنواع الأصغر منها.")
+    if "african_cichlid" in cats and len(cats - {"african_cichlid", "bottom_large"}) > 0:
+        issues.append("❌ **السيكليد الأفريقي** شرس وإقليمي ويفضل العيش في حوض مخصص للسيكليد الأفريقي فقط.")
+    if "betta" in cats:
+        if "peaceful_longfin" in cats or "semi_agg_longfin" in cats:
+            issues.append("❌ **الفايتر (البيتا)** غالباً ما يهاجم الجوبي والأنجل فيش بسبب زعانفهما الطويلة وألوانهما.")
+        if "fin_nipper" in cats:
+            issues.append("❌ **التايجر بارب** سيقضم زعانف سمكة الفايتر الطويلة ويؤذيها بشدة.")
+        if "shrimp" in cats:
+            warnings.append("⚠️ **الفايتر مع الجمبري:** كثير من أسماك الفايتر تفترس الجمبري، والنجاح يعتمد على طباع السمكة وكثافة النباتات.")
+    if "fin_nipper" in cats and ("peaceful_longfin" in cats or "semi_agg_longfin" in cats):
+        warnings.append("⚠️ **التايجر بارب** قد يقضم زعانف الجوبي والأنجل فيش؛ يُفضّل فصله عن الأسماك ذات الزعانف الطويلة.")
+    if "semi_agg_longfin" in cats and "tiny_peaceful" in cats:
+        warnings.append("⚠️ **الأنجل فيش والنيون تترا:** عندما يكبر الأنجل فيش قد يعتبر النيون تترا الصغير فريسة له.")
+    if "shrimp" in cats and len(selected_names) > 1:
+        non_safe = [n for n in selected_names if FISH_DB[n]["cat"] not in ("shrimp", "bottom_peaceful")]
+        if non_safe:
+            warnings.append(f"⚠️ **حماية الجمبري:** الأنواع ({'، '.join(non_safe)}) ستأكل صغار الجمبري وربما البالغين؛ الأوتوسينكلس هو الرفيق الأكثر أماناً معه.")
+    if min_temp > max_temp:
+        issues.append("❌ **تعارض درجات الحرارة:** لا يوجد نطاق حرارة مشترك آمن بين الأنواع المختارة.")
+
+    return issues, warnings, (min_temp, max_temp), min_liters
 
 groq_api_key = st.secrets.get("GROQ_API_KEY") if "GROQ_API_KEY" in st.secrets else os.environ.get("GROQ_API_KEY")
 gemini_api_key = st.secrets.get("GEMINI_API_KEY") if "GEMINI_API_KEY" in st.secrets else os.environ.get("GEMINI_API_KEY")
@@ -159,11 +226,10 @@ gemini_client = genai.Client(api_key=gemini_api_key) if gemini_api_key else None
 
 st.title("🐠🐾 مساعد محل سوق الزينة الذكي")
 st.markdown(
-    '<p class="subtitle">مرحباً بك في محل سوق الزينة! اسأل عن أسماك الزينة، تأسيس الأحواض، توافق الأنواع، ورعاية القطط وطيور الزينة والسلاحف.</p>',
+    '<p class="subtitle">استشارات فورية بالمحادثة والصور • حاسبة الأحواض والمعدات • فحص توافق الأسماك</p>',
     unsafe_allow_html=True
 )
 
-# شريط الأزرار العلوي: واتساب المحل + محادثة جديدة
 top_col1, top_col2 = st.columns(2)
 with top_col1:
     st.link_button("💬 تواصل معنا عبر واتساب", WHATSAPP_URL, use_container_width=True)
@@ -171,113 +237,275 @@ with top_col2:
     if st.button("🔄 محادثة جديدة", use_container_width=True):
         st.session_state.messages = []
         st.session_state.selected_example = None
+        st.session_state.uploader_key = st.session_state.get("uploader_key", 0) + 1
         st.rerun()
 
-st.divider()
+tab_chat, tab_calc, tab_compat = st.tabs([
+    "💬 المحادثة والتشخيص بالصور",
+    "🧮 حاسبة الحوض والمعدات",
+    "🐠 فحص توافق الأسماك"
+])
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+# ==========================================
+# التبويب الأول: المحادثة والتشخيص بالصور
+# ==========================================
+with tab_chat:
+    if "messages" not in st.session_state:
+        st.session_state.messages = []
+    if "selected_example" not in st.session_state:
+        st.session_state.selected_example = None
+    if "uploader_key" not in st.session_state:
+        st.session_state.uploader_key = 0
+    if "analyze_image_now" not in st.session_state:
+        st.session_state.analyze_image_now = False
 
-if "selected_example" not in st.session_state:
-    st.session_state.selected_example = None
-
-if len(st.session_state.messages) == 0:
-    examples = [
-        "هل يمكنني تربية سمكة الجولدن فيش مع الجوبي في نفس الحوض؟",
-        "كيف أجهّز حوض سمك جديد قبل وضع الأسماك؟",
-        "ما الأطعمة السامة التي يجب إبعادها عن القطط؟",
-        "سلحفاتي المائية عينها متورمة ومقفولة، ما السبب وما الحل؟"
-    ]
-    col1, col2 = st.columns(2)
-    for i, ex in enumerate(examples):
-        with (col1 if i % 2 == 0 else col2):
-            if st.button(ex, key=f"ex_{i}", use_container_width=True):
-                st.session_state.selected_example = ex
+    with st.expander("📷 إرفاق صورة للتشخيص أو التعرف على السمك / الطحالب", expanded=False):
+        uploaded_file = st.file_uploader(
+            "اختر صورة واضحة من جهازك (JPG / PNG)",
+            type=["jpg", "jpeg", "png", "webp"],
+            key=f"img_uploader_{st.session_state.uploader_key}"
+        )
+        if uploaded_file is not None:
+            st.image(uploaded_file, caption="الصورة الجاهزة للفحص", width=260)
+            if st.button("🔍 افحص هذه الصورة الآن", use_container_width=True):
+                st.session_state.analyze_image_now = True
                 st.rerun()
 
-for msg in st.session_state.messages:
-    with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
+    if len(st.session_state.messages) == 0:
+        examples = [
+            "هل يمكنني تربية سمكة الجولدن فيش مع الجوبي في نفس الحوض؟",
+            "كيف أجهّز حوض سمك جديد قبل وضع الأسماك؟",
+            "ما الأطعمة السامة التي يجب إبعادها عن القطط؟",
+            "الكهرباء قطعت عندي وعندي فلتر خارجي، كيف أتصرف؟"
+        ]
+        col1, col2 = st.columns(2)
+        for i, ex in enumerate(examples):
+            with (col1 if i % 2 == 0 else col2):
+                if st.button(ex, key=f"ex_{i}", use_container_width=True):
+                    st.session_state.selected_example = ex
+                    st.rerun()
 
-prompt = st.chat_input("اكتب سؤالك هنا...")
-if st.session_state.selected_example:
-    prompt = st.session_state.selected_example
-    st.session_state.selected_example = None
+    for msg in st.session_state.messages:
+        with st.chat_message(msg["role"]):
+            if msg.get("image_bytes"):
+                st.image(msg["image_bytes"], width=240)
+            st.markdown(msg["content"])
 
-if prompt:
-    st.session_state.messages.append({"role": "user", "content": prompt})
-    with st.chat_message("user"):
-        st.markdown(prompt)
+    prompt = st.chat_input("اكتب سؤالك هنا (أو اكتب سؤالاً عن الصورة المرفقة)...")
 
-    with st.chat_message("assistant"):
-        if not groq_client and not gemini_client:
-            error_msg = "عذراً، لم يتم ضبط مفاتيح التشغيل في إعدادات التطبيق بعد."
-            st.error(error_msg)
-            st.session_state.messages.append({"role": "assistant", "content": error_msg})
-        else:
-            message_placeholder = st.empty()
-            full_text = ""
-            success = False
+    if st.session_state.selected_example:
+        prompt = st.session_state.selected_example
+        st.session_state.selected_example = None
+    elif st.session_state.analyze_image_now and uploaded_file is not None:
+        prompt = "افحص هذه الصورة بدقة: ما نوع السمكة أو المشكلة/الطحالب الظاهرة فيها؟ وما النصائح والإسعافات المناسبة؟"
+        st.session_state.analyze_image_now = False
 
-            relevant_kb = select_relevant_knowledge(prompt)
-            system_prompt = build_system_prompt(relevant_kb)
+    if prompt:
+        img_bytes = None
+        img_mime = None
+        if uploaded_file is not None:
+            img_bytes = uploaded_file.getvalue()
+            img_mime = uploaded_file.type or "image/jpeg"
+            st.session_state.uploader_key += 1
 
-            # المحاولة الأولى: Groq السريع
-            if groq_client:
-                groq_messages = [{"role": "system", "content": system_prompt}]
-                for item in st.session_state.messages[-5:]:
-                    groq_messages.append({"role": item["role"], "content": item["content"]})
+        st.session_state.messages.append({
+            "role": "user",
+            "content": prompt,
+            "image_bytes": img_bytes,
+            "image_mime": img_mime
+        })
 
-                for current_model in get_active_groq_models(groq_client):
-                    try:
-                        stream = groq_client.chat.completions.create(
-                            model=current_model,
-                            messages=groq_messages,
-                            temperature=0.3,
-                            stream=True,
-                        )
-                        full_text = ""
-                        for chunk in stream:
-                            delta = chunk.choices[0].delta.content
-                            if delta:
-                                full_text += delta
-                                message_placeholder.markdown(full_text + "▌")
-                        message_placeholder.markdown(full_text)
-                        success = True
-                        break
-                    except Exception:
-                        continue
+        with st.chat_message("user"):
+            if img_bytes:
+                st.image(img_bytes, width=240)
+            st.markdown(prompt)
 
-            # المحاولة الاحتياطية: Gemini
-            if not success and gemini_client:
-                contents = []
-                for item in st.session_state.messages[-5:]:
-                    role = "model" if item["role"] == "assistant" else "user"
-                    contents.append(types.Content(role=role, parts=[types.Part.from_text(text=item["content"])]))
+        with st.chat_message("assistant"):
+            if not groq_client and not gemini_client:
+                error_msg = "عذراً، لم يتم ضبط مفاتيح التشغيل في إعدادات التطبيق بعد."
+                st.error(error_msg)
+                st.session_state.messages.append({"role": "assistant", "content": error_msg})
+            else:
+                message_placeholder = st.empty()
+                full_text = ""
+                success = False
 
-                for current_model in ["gemini-3.5-flash-lite", "gemini-3.8-flash"]:
-                    try:
-                        response_stream = gemini_client.models.generate_content_stream(
-                            model=current_model,
-                            contents=contents,
-                            config=types.GenerateContentConfig(
-                                system_instruction=system_prompt,
+                relevant_kb = select_relevant_knowledge(prompt + (" صورة تشخيص مرض طحالب" if img_bytes else ""))
+                system_prompt = build_system_prompt(relevant_kb)
+
+                # المحاولة الأولى: Groq (يدعم الصور عبر نماذج Llama 4 Vision)
+                if groq_client:
+                    groq_messages = [{"role": "system", "content": system_prompt}]
+                    recent_msgs = st.session_state.messages[-5:]
+                    for idx, item in enumerate(recent_msgs):
+                        if idx == len(recent_msgs) - 1 and img_bytes:
+                            b64_img = base64.b64encode(img_bytes).decode("utf-8")
+                            groq_messages.append({
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": item["content"]},
+                                    {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{b64_img}"}}
+                                ]
+                            })
+                        else:
+                            groq_messages.append({"role": item["role"], "content": item["content"]})
+
+                    models_list = get_active_groq_models(groq_client, vision_only=bool(img_bytes))
+                    for current_model in models_list:
+                        try:
+                            stream = groq_client.chat.completions.create(
+                                model=current_model,
+                                messages=groq_messages,
                                 temperature=0.3,
+                                stream=True,
                             )
-                        )
-                        full_text = ""
-                        for chunk in response_stream:
-                            if chunk.text:
-                                full_text += chunk.text
-                                message_placeholder.markdown(full_text + "▌")
-                        message_placeholder.markdown(full_text)
-                        success = True
-                        break
-                    except Exception:
-                        continue
+                            full_text = ""
+                            for chunk in stream:
+                                delta = chunk.choices[0].delta.content
+                                if delta:
+                                    full_text += delta
+                                    message_placeholder.markdown(full_text + "▌")
+                            message_placeholder.markdown(full_text)
+                            success = True
+                            break
+                        except Exception:
+                            continue
 
-            if not success:
-                full_text = "عذراً، يوجد ضغط مؤقت على الخادم الآن. يرجى المحاولة بعد قليل أو التواصل معنا مباشرة عبر زر الواتساب بالأعلى."
-                message_placeholder.markdown(full_text)
+                # المحاولة الاحتياطية: Gemini (يدعم النصوص والصور بقوة)
+                if not success and gemini_client:
+                    contents = []
+                    recent_msgs = st.session_state.messages[-5:]
+                    for idx, item in enumerate(recent_msgs):
+                        role = "model" if item["role"] == "assistant" else "user"
+                        parts = [types.Part.from_text(text=item["content"])]
+                        if idx == len(recent_msgs) - 1 and img_bytes:
+                            parts.append(types.Part.from_bytes(data=img_bytes, mime_type=img_mime))
+                        contents.append(types.Content(role=role, parts=parts))
 
-            st.session_state.messages.append({"role": "assistant", "content": full_text})
+                    for current_model in ["gemini-3.5-flash-lite", "gemini-3.8-flash"]:
+                        try:
+                            response_stream = gemini_client.models.generate_content_stream(
+                                model=current_model,
+                                contents=contents,
+                                config=types.GenerateContentConfig(
+                                    system_instruction=system_prompt,
+                                    temperature=0.3,
+                                )
+                            )
+                            full_text = ""
+                            for chunk in response_stream:
+                                if chunk.text:
+                                    full_text += chunk.text
+                                    message_placeholder.markdown(full_text + "▌")
+                            message_placeholder.markdown(full_text)
+                            success = True
+                            break
+                        except Exception:
+                            continue
+
+                if not success:
+                    full_text = "عذراً، يوجد ضغط مؤقت على الخادم الآن. يرجى المحاولة بعد قليل أو التواصل معنا مباشرة عبر زر الواتساب بالأعلى."
+                    message_placeholder.markdown(full_text)
+
+                st.session_state.messages.append({"role": "assistant", "content": full_text})
+
+# ==========================================
+# التبويب الثاني: حاسبة الحوض والمعدات
+# ==========================================
+with tab_calc:
+    st.subheader("🧮 احسب سعة حوضك والمعدات المناسبة بدقة")
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        length_cm = st.number_input("الطول (سم)", min_value=15, max_value=300, value=60, step=5)
+    with c2:
+        width_cm = st.number_input("العرض (سم)", min_value=15, max_value=150, value=30, step=5)
+    with c3:
+        height_cm = st.number_input("الارتفاع (سم)", min_value=15, max_value=150, value=40, step=5)
+
+    tank_type = st.radio(
+        "نوع الأسماك أو الحوض:",
+        ["أسماك استوائية عادية", "جولدن فيش / سيكليد (فلترة أقوى)", "فايتر أو جمبري (تيار هادئ)"],
+        horizontal=True
+    )
+
+    liters = round((length_cm * width_cm * height_cm) / 1000, 1)
+    gallons = round(liters * 0.264, 1)
+
+    # حساب السخان القياسي
+    standard_heaters = [25, 50, 75, 100, 150, 200, 300]
+    heater_watt = next((w for w in standard_heaters if w >= liters), int(round(liters / 50) * 50))
+
+    # حساب قوة الفلتر
+    if "جولدن" in tank_type:
+        filter_min, filter_max = int(liters * 6), int(liters * 8)
+        filter_tip = "يُفضّل فلتر خارجي (كانستر) أو فلتر قوي بميديا بيولوجية كبيرة."
+    elif "فايتر" in tank_type:
+        filter_min, filter_max = int(liters * 2), int(liters * 3)
+        filter_tip = "يُفضّل فلتر إسفنجي بمضخة هواء أو فلتر شلال بتيار هادئ جداً."
+    else:
+        filter_min, filter_max = int(liters * 4), int(liters * 6)
+        filter_tip = "يناسبك فلتر شلال خارجي أو فلتر داخلي/كانستر حسب حجم الحوض."
+
+    weekly_change = round(liters * 0.25, 1)
+
+    st.divider()
+    m1, m2, m3 = st.columns(3)
+    m1.metric("💧 سعة الحوض", f"{liters} لتر", f"≈ {gallons} جالون")
+    m2.metric("🌡️ السخان المقترح", f"{heater_watt} واط", "1 واط لكل لتر")
+    m3.metric("⚙️ قوة الفلتر", f"{filter_min}-{filter_max}", "لتر / ساعة")
+
+    st.info(f"💡 **نصيحة التجهيز:** {filter_tip}\n\n🚿 **التغيير الأسبوعي المقترح (25%):** حوالي **{weekly_change} لتراً** أسبوعياً مع مزيل الكلور.")
+
+    wa_calc_text = (
+        f"السلام عليكم محل سوق الزينة، لدي حوض مقاس {length_cm}×{width_cm}×{height_cm} سم "
+        f"(سعة {liters} لتر - {tank_type})، أرغب في الاستفسار عن توفر وأسعار: "
+        f"سخان {heater_watt} واط، وفلتر بقوة {filter_min}-{filter_max} لتر/ساعة، ومزيل كلور."
+    )
+    st.link_button(
+        "🛒 اطلب هذه المعدات عبر واتساب المحل",
+        f"https://wa.me/{WHATSAPP_NUMBER}?text={quote(wa_calc_text)}",
+        use_container_width=True
+    )
+
+# ==========================================
+# التبويب الثالث: أداة فحص توافق الأسماك
+# ==========================================
+with tab_compat:
+    st.subheader("🐠 اختبر توافق الأسماك قبل الشراء")
+    selected_fish = st.multiselect(
+        "اختر نوعين أو أكثر من القائمة:",
+        options=list(FISH_DB.keys()),
+        placeholder="اضغط لاختيار أنواع الأسماك..."
+    )
+
+    if len(selected_fish) == 1:
+        info = FISH_DB[selected_fish[0]]
+        st.info(f"**{selected_fish[0]}:** الحرارة المثالية **{info['temp'][0]}-{info['temp'][1]} م°** | أقل حجم حوض: **{info['min_l']} لتراً**.\n\n📌 {info['note']}")
+    elif len(selected_fish) >= 2:
+        issues, warnings, temp_range, min_l = check_compatibility(selected_fish)
+
+        if issues:
+            st.error("### ⛔ غير متوافقة معاً")
+            for err in issues:
+                st.markdown(err)
+        elif warnings:
+            st.warning("### ⚠️ متوافقة بشروط وتحذيرات")
+            for w in warnings:
+                st.markdown(w)
+        else:
+            st.success("### ✅ متوافقة تماماً ويمكن تربيتها معاً!")
+
+        if temp_range[0] <= temp_range[1]:
+            st.markdown(f"- **🌡️ درجة الحرارة المشتركة المناسبة:** من **{temp_range[0]}** إلى **{temp_range[1]} م°**")
+        st.markdown(f"- **📐 الحد الأدنى لحجم الحوض المقترح:** **{min_l} لتراً** فأكثر")
+
+        with st.expander("📋 ملاحظات سريعة عن كل نوع اخترته"):
+            for name in selected_fish:
+                st.markdown(f"- **{name}:** {FISH_DB[name]['note']}")
+
+        wa_compat_text = f"السلام عليكم محل سوق الزينة، أرغب في الاستفسار عن توفر وأسعار هذه الأنواع: {'، '.join(selected_fish)}."
+        st.link_button(
+            "💬 استفسر عن توفر هذه الأنواع عبر واتساب",
+            f"https://wa.me/{WHATSAPP_NUMBER}?text={quote(wa_compat_text)}",
+            use_container_width=True
+        )
