@@ -68,7 +68,6 @@ knowledge_base, loaded_files = load_all_references()
 
 api_key = st.secrets.get("GEMINI_API_KEY") if "GEMINI_API_KEY" in st.secrets else os.environ.get("GEMINI_API_KEY")
 client = genai.Client(api_key=api_key) if api_key else None
-MODEL_NAME = "gemini-3.8-flash"
 
 SYSTEM_PROMPT = f"""
 أنت المساعد الذكي الرسمي المسجل باسم «محل سوق الزينة» المتخصص في أسماك الزينة والحيوانات الأليفة ومستلزماتها.
@@ -138,18 +137,7 @@ if prompt:
                 role = "model" if item["role"] == "assistant" else "user"
                 contents.append(types.Content(role=role, parts=[types.Part.from_text(text=item["content"])]))
 
-            full_text = ""
-            for attempt in range(3):
-                try:
-                    response_stream = client.models.generate_content_stream(
-                        model=MODEL_NAME,
-                        contents=contents,
-                        config=types.GenerateContentConfig(
-                            system_instruction=SYSTEM_PROMPT,
-                            temperature=0.3,
-                        )
-                    )
-                   models_to_try = [
+            models_to_try = [
                 "gemini-3.8-flash",
                 "gemini-3.8-flash-lite",
                 "gemini-2.5-flash-lite",
