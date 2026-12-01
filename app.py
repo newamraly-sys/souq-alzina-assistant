@@ -18,25 +18,7 @@ WHATSAPP_NUMBER = "201XXXXXXXXX"
 WHATSAPP_URL = f"https://wa.me/{WHATSAPP_NUMBER}?text={quote('السلام عليكم ورحمة الله وبركاته، أرغب في الاستفسار من محل سوق الزينة')}"
 
 st.set_page_config(
-    page_title="مساعد محل سوق الزينة الذكي",
-    page_icon="🐠",
-    layout="centered"
-)
-
 st.markdown("""
-.stMarkdown ul, .stMarkdown ol {
-    padding-right: 1.2rem !important;
-    padding-left: 0 !important;
-    margin-right: 0 !important;
-    list-style-position: inside !important;
-}
-.stMarkdown li {
-    text-align: right !important;
-    direction: rtl !important;
-}
-.stMarkdown li > p {
-    display: inline !important;
-}
 <style>
 html, body, [class*="css"], .stApp, .stMarkdown, .stChatMessage, textarea, input, button, a, .stTabs {
     direction: rtl !important;
@@ -63,6 +45,19 @@ h1 {
 }
 div[data-testid="stMetricValue"], div[data-testid="stMetricLabel"] {
     text-align: right !important;
+}
+.stMarkdown ul, .stMarkdown ol {
+    padding-right: 1.2rem !important;
+    padding-left: 0 !important;
+    margin-right: 0 !important;
+    list-style-position: inside !important;
+}
+.stMarkdown li {
+    text-align: right !important;
+    direction: rtl !important;
+}
+.stMarkdown li > p {
+    display: inline !important;
 }
 </style>
 """, unsafe_allow_html=True)
