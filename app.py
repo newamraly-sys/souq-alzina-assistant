@@ -149,21 +149,45 @@ if prompt:
                             temperature=0.3,
                         )
                     )
+                   models_to_try = [
+                "gemini-3.8-flash",
+                "gemini-3.8-flash-lite",
+                "gemini-2.5-flash-lite",
+                "gemini-3.8-flash",
+            ]
+            full_text = ""
+            success = False
+
+            for i, current_model in enumerate(models_to_try):
+                try:
+                    response_stream = client.models.generate_content_stream(
+                        model=current_model,
+                        contents=contents,
+                        config=types.GenerateContentConfig(
+                            system_instruction=SYSTEM_PROMPT,
+                            temperature=0.3,
+                        )
+                    )
                     full_text = ""
                     for chunk in response_stream:
                         if chunk.text:
                             full_text += chunk.text
                             message_placeholder.markdown(full_text + "▌")
                     message_placeholder.markdown(full_text)
+                    success = True
                     break
                 except Exception as e:
                     err_msg = str(e)
-                    if ("503" in err_msg or "UNAVAILABLE" in err_msg) and attempt < 2:
-                        message_placeholder.markdown("⏳ جاري الاتصال بالخادم، لحظة واحدة من فضلك...")
-                        time.sleep(2)
+                    if "404" in err_msg or "NOT_FOUND" in err_msg:
                         continue
-                    full_text = f"عذراً، يوجد ضغط مؤقت على الخادم الآن. يرجى المحاولة بعد قليل.\n(التفاصيل: {e})"
-                    message_placeholder.markdown(full_text)
+                    if ("503" in err_msg or "UNAVAILABLE" in err_msg or "429" in err_msg) and i < len(models_to_try) - 1:
+                        message_placeholder.markdown("⏳ الخادم مزدحم لحظياً، جاري التحويل لخادم بديل...")
+                        time.sleep(3)
+                        continue
                     break
+
+            if not success:
+                full_text = "عذراً، يوجد ضغط مرتفع حالياً على الخادم. يرجى إعادة إرسال سؤالك بعد نصف دقيقة."
+                message_placeholder.markdown(full_text)
 
             st.session_state.messages.append({"role": "assistant", "content": full_text})
