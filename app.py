@@ -17,7 +17,7 @@ from google.genai import types
 WHATSAPP_NUMBER = "201XXXXXXXXX"
 WHATSAPP_URL = f"https://wa.me/{WHATSAPP_NUMBER}?text={quote('السلام عليكم ورحمة الله وبركاته، أرغب في الاستفسار من محل سوق الزينة')}"
 
-st.set_page_config(
+st.set_page_config(...)
 st.markdown("""
 <style>
 html, body, [class*="css"], .stApp, .stMarkdown, .stChatMessage, textarea, input, button, a, .stTabs {
