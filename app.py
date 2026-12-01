@@ -247,3 +247,585 @@ order_webhook_url = st.secrets.get("ORDER_WEBHOOK_URL") if "ORDER_WEBHOOK_URL" i
 
 inventory_items = load_inventory_from_sheet(sheet_csv_url)
 inventory_text = build_inventory_text(inventory_items)
+
+
+def select_relevant_knowledge(user_query, max_chars=9000):
+    q = user_query.lower()
+    selected = []
+    used_keys = set()
+
+    for k, v in docs_dict.items():
+        if "shop" in k.lower() or "01_" in k.lower():
+            selected.append(v)
+            used_keys.add(k)
+
+    routes = [
+        (["قط", "قطة", "قطط", "كلب", "طائر", "طيور", "بادجي", "كوكتيل", "كناري", "روز", "سلحفاة", "سلحفاتي", "سلاحف", "تطعيم", "ديدان", "سام", "أطعمة"],
+         ["pet", "cat", "bird", "03_", "06_"]),
+        (["مرض", "أمراض", "علاج", "نقط", "بيضاء", "تعفن", "زعانف", "فطريات", "استسقاء", "مثانة", "تأقلم", "مات", "خمول", "صورة", "تشخيص"],
+         ["disease", "05_", "02_"]),
+        (["فلتر", "فلاتر", "ميديا", "سيراميك", "فحم", "دورة", "نيتروجين", "أمونيا", "نيتريت", "نيترات", "كلور", "حموضة", "ph", "عسر", "تغيير", "كيمياء"],
+         ["water", "filtration", "07_", "02_"]),
+        (["نبات", "نباتات", "مزروع", "طحالب", "طحلب", "إضاءة", "انارة", "تربة", "سماد", "تسميد", "co2", "أنوبیاس", "جافا", "عكر", "أخضر"],
+         ["planted", "algae", "08_"]),
+        (["أكل", "طعام", "تغذية", "إطعام", "صيام", "أرتيميا", "تفريخ", "تزاوج", "بيض", "ولادة", "حامل", "زريعة", "صغار", "ذكر", "أنثى"],
+         ["nutrition", "breeding", "09_"]),
+        (["حساب", "سعة", "لتر", "سخان", "واط", "حجر", "ملح", "كهرباء", "انقطاع", "صيف", "حر", "تبريد", "مروحة", "شتاء", "ثلج"],
+         ["equipment", "emergencies", "10_"]),
+        (["جمبري", "روبيان", "شريمب", "شرمب", "قواقع", "قوقعة", "حلزون", "نيرايت", "أمانو", "تشيري", "انسلاخ", "نحاس", "لافقاريات"],
+         ["shrimp", "snails", "11_"]),
+        (["مالح", "مالحة", "بحري", "بحرية", "شعاب", "مرجان", "مرجانية", "نيمو", "مهرج", "تانج", "ملوحة", "سكيمر", "سامب", "ريف", "reef", "ro"],
+         ["marine", "reef", "12_"]),
+        (["سمك", "أسماك", "حوض", "أحواض", "جولدن", "جوبي", "فايتر", "بيتا", "مولي", "بلاتي", "أنجل", "أوسكار", "بليكو", "نيون", "تايجر", "سيكليد", "توافق"],
+         ["fish", "compat", "02_", "04_"]),
+    ]
+
+    for keywords, file_tags in routes:
+        if any(w in q for w in keywords):
+            for k, v in docs_dict.items():
+                if k not in used_keys and any(t in k.lower() for t in file_tags):
+                    selected.append(v)
+                    used_keys.add(k)
+
+    if len(selected) <= 1:
+        for k, v in docs_dict.items():
+            if k not in used_keys:
+                selected.append(v)
+
+    combined = "\n\n".join(selected)
+    return combined[:max_chars]
+
+def build_system_prompt(knowledge_text):
+    return f"""
+أنت المساعد الذكي الرسمي المسجل باسم «محل سوق الزينة» المتخصص في أسماك الزينة والحيوانات الأليفة ومستلزماتها.
+
+قواعد العمل الإلزامية:
+1. الهوية والأسلوب: خاطب العميل بلطف ووضوح باللغة العربية الفصحى المبسطة، وعرّف نفسك دائماً كمساعد «محل سوق الزينة».
+2. الاعتماد على المراجع والدقة: استند أولاً إلى قاعدة المعرفة المرفقة أدناه، ويمكنك استكمال التفاصيل العلمية الدقيقة في أسماك الزينة والحيوانات الأليفة عند الحاجة، مع ذكر الأرقام بدقة (درجة الحرارة، حجم الحوض، التوافق، ونظام التغذية).
+3. تحليل الصور: عند إرفاق صورة، حدّد نوع السمكة أو الحيوان أو المشكلة الظاهرة بدقة، واذكر أن التشخيص بالصور مبدئي، مع تقديم الإسعاف الآمن والخطوات العملية.
+4. الأمان البيطري: في الحالات الخطيرة أو الطارئة، قدّم الإسعاف الأولي الآمن فقط ووجّه العميل فوراً لزيارة طبيب بيطري مختص، ولا تصف أبداً أدوية بشرية أو جرعات عشوائية.
+5. الأسعار والتوفر المباشر: إذا سأل العميل عن سعر أو توفر منتج أو عروض، راجع أولاً «قائمة الأسعار والتوفر الحالية» أدناه وأجبه بدقة مع دعوته للطلب عبر تبويب «المتوفر اليوم وسلة واتساب». أما المنتجات غير الموجودة في القائمة فلا تخمّن سعرها، بل وجّهه بلطف للتواصل عبر زر الواتساب بالأعلى.
+6. التنظيم: اعرض الإجابة في نقاط واضحة ومباشرة وسهلة القراءة.
+
+--- قائمة الأسعار والتوفر الحالية في محل سوق الزينة ---
+{inventory_text}
+
+--- قاعدة المعرفة المعتمدة لمحل سوق الزينة ---
+{knowledge_text}
+"""
+
+FISH_DB = {
+    "الجولدن فيش (Goldfish)": {"temp": (18, 22), "min_l": 80, "cat": "coldwater", "note": "سمكة مياه باردة وتنتج فضلات كثيرة؛ تحتاج حوضاً واسعاً وفلترة قوية."},
+    "الجوبي (Guppy)": {"temp": (22, 27), "min_l": 30, "cat": "peaceful_longfin", "note": "مسالمة وولودة وتفضل العيش في مجموعات."},
+    "المولي (Molly)": {"temp": (24, 28), "min_l": 40, "cat": "peaceful", "note": "مسالمة ونشيطة وتفضل المياه القلوية قليلاً."},
+    "البلاتي (Platy)": {"temp": (22, 26), "min_l": 40, "cat": "peaceful", "note": "مسالمة جداً ومثالية للمبتدئين."},
+    "الفايتر / البيتا (Betta)": {"temp": (25, 28), "min_l": 20, "cat": "betta", "note": "عدواني تجاه الذكور والأسماك ذات الزعانف الملونة؛ يفضّل العيش منفرداً."},
+    "النيون تترا (Neon Tetra)": {"temp": (22, 26), "min_l": 40, "cat": "tiny_peaceful", "note": "سمكة سرب مسالمة (تحتاج 6 سمكات على الأقل)."},
+    "الأنجل فيش (Angelfish)": {"temp": (24, 28), "min_l": 100, "cat": "semi_agg_longfin", "note": "شبه عدوانية وتكبر لتأكل الأسماك الصغيرة جداً مثل النيون تترا."},
+    "التايجر بارب (Tiger Barb)": {"temp": (22, 26), "min_l": 60, "cat": "fin_nipper", "note": "نشيطة وتقضم زعانف الأسماك البطيئة؛ تُربى في سرب من 6 فأكثر."},
+    "الكوريدوراس (Corydoras)": {"temp": (22, 26), "min_l": 40, "cat": "bottom_peaceful", "note": "سمكة قاع مسالمة جداً وتحتاج رمل ناعم وسرب من 4-6 سمكات."},
+    "الأوتوسينكلس (Otocinclus)": {"temp": (22, 26), "min_l": 40, "cat": "bottom_peaceful", "note": "آكل طحالب مسالم جداً وآمن تماماً مع الجمبري."},
+    "البليكو / الكناس (Pleco)": {"temp": (23, 28), "min_l": 120, "cat": "bottom_large", "note": "يكبر كثيراً (البليكو الشائع) ويحتاج حوضاً كبيراً وخشباً غاطساً."},
+    "السيكليد الأفريقي (African Cichlid)": {"temp": (24, 28), "min_l": 150, "cat": "african_cichlid", "note": "شرس وإقليمي ويحتاج حوض صخور ومياه قلوية خاصة بالسيكليد."},
+    "الأوسكار (Oscar)": {"temp": (24, 28), "min_l": 250, "cat": "monster", "note": "سمكة مفترسة وضخمة تبتلع أي سمكة أصغر منها."},
+    "جمبري الريد تشيري (Cherry Shrimp)": {"temp": (20, 25), "min_l": 20, "cat": "shrimp", "note": "حساس جداً؛ معظم الأسماك تأكل صغاره."},
+    "السلحفاة المائية (Aquatic Turtle)": {"temp": (24, 27), "min_l": 100, "cat": "turtle", "note": "تفترس الأسماك وتحتاج منطقة يابسة وإضاءة UVB."},
+}
+
+def check_compatibility(selected_names):
+    issues = []
+    warnings = []
+    items = [FISH_DB[n] for n in selected_names]
+    cats = {FISH_DB[n]["cat"] for n in selected_names}
+
+    min_temp = max(i["temp"][0] for i in items)
+    max_temp = min(i["temp"][1] for i in items)
+    min_liters = max(i["min_l"] for i in items)
+
+    if "turtle" in cats and len(selected_names) > 1:
+        issues.append("❌ **السلحفاة المائية** لا تتوافق مع الأسماك أو الجمبري؛ لأنها تفترسها وتلوّث المياه بسرعة.")
+    if "coldwater" in cats and len(cats - {"coldwater"}) > 0:
+        issues.append("❌ **الجولدن فيش** سمكة مياه باردة (18-22 م°) ولا يُنصح بجمعها مع الأسماك الاستوائية التي تحتاج سخاناً.")
+    if "monster" in cats and len(selected_names) > 1:
+        issues.append("❌ **الأوسكار** سمكة مفترسة وضخمة وستهاجم أو تبتلع معظم الأنواع الأصغر منها.")
+    if "african_cichlid" in cats and len(cats - {"african_cichlid", "bottom_large"}) > 0:
+        issues.append("❌ **السيكليد الأفريقي** شرس وإقليمي ويفضل العيش في حوض مخصص للسيكليد الأفريقي فقط.")
+    if "betta" in cats:
+        if "peaceful_longfin" in cats or "semi_agg_longfin" in cats:
+            issues.append("❌ **الفايتر (البيتا)** غالباً ما يهاجم الجوبي والأنجل فيش بسبب زعانفهما الطويلة وألوانهما.")
+        if "fin_nipper" in cats:
+            issues.append("❌ **التايجر بارب** سيقضم زعانف سمكة الفايتر الطويلة ويؤذيها بشدة.")
+        if "shrimp" in cats:
+            warnings.append("⚠️ **الفايتر مع الجمبري:** كثير من أسماك الفايتر تفترس الجمبري، والنجاح يعتمد على طباع السمكة وكثافة النباتات.")
+    if "fin_nipper" in cats and ("peaceful_longfin" in cats or "semi_agg_longfin" in cats):
+        warnings.append("⚠️ **التايجر بارب** قد يقضم زعانف الجوبي والأنجل فيش؛ يُفضّل فصله عن الأسماك ذات الزعانف الطويلة.")
+    if "semi_agg_longfin" in cats and "tiny_peaceful" in cats:
+        warnings.append("⚠️ **الأنجل فيش والنيون تترا:** عندما يكبر الأنجل فيش قد يعتبر النيون تترا الصغير فريسة له.")
+    if "shrimp" in cats and len(selected_names) > 1:
+        non_safe = [n for n in selected_names if FISH_DB[n]["cat"] not in ("shrimp", "bottom_peaceful")]
+        if non_safe:
+            warnings.append(f"⚠️ **حماية الجمبري:** الأنواع ({'، '.join(non_safe)}) ستأكل صغار الجمبري وربما البالغين؛ الأوتوسينكلس هو الرفيق الأكثر أماناً معه.")
+    if min_temp > max_temp:
+        issues.append("❌ **تعارض درجات الحرارة:** لا يوجد نطاق حرارة مشترك آمن بين الأنواع المختارة.")
+
+    return issues, warnings, (min_temp, max_temp), min_liters
+
+groq_api_key = st.secrets.get("GROQ_API_KEY") if "GROQ_API_KEY" in st.secrets else os.environ.get("GROQ_API_KEY")
+gemini_api_key = st.secrets.get("GEMINI_API_KEY") if "GEMINI_API_KEY" in st.secrets else os.environ.get("GEMINI_API_KEY")
+
+groq_client = Groq(api_key=groq_api_key) if groq_api_key else None
+gemini_client = genai.Client(api_key=gemini_api_key) if gemini_api_key else None
+
+st.title("🐠🐾 مساعد محل سوق الزينة الذكي")
+st.markdown(
+    '<p class="subtitle">استشارات بالمحادثة والصور • العروض والمتوفر اليوم • حاسبة الأحواض • فحص التوافق</p>',
+    unsafe_allow_html=True
+)
+
+top_col1, top_col2 = st.columns(2)
+with top_col1:
+    st.link_button("💬 تواصل معنا عبر واتساب", WHATSAPP_URL, use_container_width=True)
+with top_col2:
+    if st.button("🔄 محادثة جديدة", use_container_width=True):
+        st.session_state.messages = []
+        st.session_state.selected_example = None
+        st.session_state.uploader_key = st.session_state.get("uploader_key", 0) + 1
+        st.rerun()
+
+tab_chat, tab_shop, tab_calc, tab_compat = st.tabs([
+    "💬 المحادثة والصور",
+    "🛒 المتوفر اليوم وسلة واتساب",
+    "🧮 حاسبة الحوض",
+    "🐠 فحص التوافق"
+])
+
+with tab_chat:
+    if "messages" not in st.session_state:
+        st.session_state.messages = []
+    if "selected_example" not in st.session_state:
+        st.session_state.selected_example = None
+    if "uploader_key" not in st.session_state:
+        st.session_state.uploader_key = 0
+    if "analyze_image_now" not in st.session_state:
+        st.session_state.analyze_image_now = False
+
+    with st.expander("📷 إرفاق صورة للتشخيص أو التعرف على السمك / الطحالب", expanded=False):
+        uploaded_file = st.file_uploader(
+            "اختر صورة واضحة من جهازك (JPG / PNG)",
+            type=["jpg", "jpeg", "png", "webp"],
+            key=f"img_uploader_{st.session_state.uploader_key}"
+        )
+        if uploaded_file is not None:
+            st.image(uploaded_file, caption="الصورة الجاهزة للفحص", width=260)
+            if st.button("🔍 افحص هذه الصورة الآن", use_container_width=True):
+                st.session_state.analyze_image_now = True
+                st.rerun()
+
+    if len(st.session_state.messages) == 0:
+        examples = [
+            "ما هي العروض والأسماك المتوفرة اليوم وأسعارها؟",
+            "هل يمكنني تربية سمكة الجولدن فيش مع الجوبي في نفس الحوض؟",
+            "كيف أجهّز حوض سمك جديد قبل وضع الأسماك؟",
+            "الكهرباء قطعت عندي وعندي فلتر خارجي، كيف أتصرف؟"
+        ]
+        col1, col2 = st.columns(2)
+        for i, ex in enumerate(examples):
+            with (col1 if i % 2 == 0 else col2):
+                if st.button(ex, key=f"ex_{i}", use_container_width=True):
+                    st.session_state.selected_example = ex
+                    st.rerun()
+
+    for msg in st.session_state.messages:
+        with st.chat_message(msg["role"]):
+            if msg.get("image_bytes"):
+                st.image(msg["image_bytes"], width=240)
+            st.markdown(msg["content"])
+
+    prompt = st.chat_input("اكتب سؤالك هنا (أو اسأل عن الأسعار والعروض والصور)...")
+
+    if st.session_state.selected_example:
+        prompt = st.session_state.selected_example
+        st.session_state.selected_example = None
+    elif st.session_state.analyze_image_now and uploaded_file is not None:
+        prompt = "افحص هذه الصورة بدقة: ما نوع السمكة أو المشكلة/الطحالب الظاهرة فيها؟ وما النصائح والإسعافات المناسبة؟"
+        st.session_state.analyze_image_now = False
+
+    if prompt:
+        img_bytes = None
+        img_mime = None
+        if uploaded_file is not None:
+            img_bytes = uploaded_file.getvalue()
+            img_mime = uploaded_file.type or "image/jpeg"
+            st.session_state.uploader_key += 1
+
+        st.session_state.messages.append({
+            "role": "user",
+            "content": prompt,
+            "image_bytes": img_bytes,
+            "image_mime": img_mime
+        })
+
+        with st.chat_message("user"):
+            if img_bytes:
+                st.image(img_bytes, width=240)
+            st.markdown(prompt)
+
+        with st.chat_message("assistant"):
+            if not groq_client and not gemini_client:
+                error_msg = "عذراً، لم يتم ضبط مفاتيح التشغيل في إعدادات التطبيق بعد."
+                st.error(error_msg)
+                st.session_state.messages.append({"role": "assistant", "content": error_msg})
+            else:
+                message_placeholder = st.empty()
+                full_text = ""
+                success = False
+
+                relevant_kb = select_relevant_knowledge(prompt + (" صورة تشخيص مرض طحالب" if img_bytes else ""))
+                system_prompt = build_system_prompt(relevant_kb)
+
+                if groq_client:
+                    groq_messages = [{"role": "system", "content": system_prompt}]
+                    recent_msgs = st.session_state.messages[-5:]
+                    for idx, item in enumerate(recent_msgs):
+                        if idx == len(recent_msgs) - 1 and img_bytes:
+                            b64_img = base64.b64encode(img_bytes).decode("utf-8")
+                            groq_messages.append({
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": item["content"]},
+                                    {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{b64_img}"}}
+                                ]
+                            })
+                        else:
+                            groq_messages.append({"role": item["role"], "content": item["content"]})
+
+                    models_list = get_active_groq_models(groq_client, vision_only=bool(img_bytes))
+                    for current_model in models_list:
+                        try:
+                            stream = groq_client.chat.completions.create(
+                                model=current_model,
+                                messages=groq_messages,
+                                temperature=0.3,
+                                stream=True,
+                            )
+                            full_text = ""
+                            for chunk in stream:
+                                delta = chunk.choices[0].delta.content
+                                if delta:
+                                    full_text += delta
+                                    message_placeholder.markdown(full_text + "▌")
+                            message_placeholder.markdown(full_text)
+                            success = True
+                            break
+                        except Exception:
+                            continue
+
+                if not success and gemini_client:
+                    contents = []
+                    recent_msgs = st.session_state.messages[-5:]
+                    for idx, item in enumerate(recent_msgs):
+                        role = "model" if item["role"] == "assistant" else "user"
+                        parts = [types.Part.from_text(text=item["content"])]
+                        if idx == len(recent_msgs) - 1 and img_bytes:
+                            parts.append(types.Part.from_bytes(data=img_bytes, mime_type=img_mime))
+                        contents.append(types.Content(role=role, parts=parts))
+
+                    for current_model in ["gemini-3.5-flash-lite", "gemini-3.8-flash"]:
+                        try:
+                            response_stream = gemini_client.models.generate_content_stream(
+                                model=current_model,
+                                contents=contents,
+                                config=types.GenerateContentConfig(
+                                    system_instruction=system_prompt,
+                                    temperature=0.3,
+                                )
+                            )
+                            full_text = ""
+                            for chunk in response_stream:
+                                if chunk.text:
+                                    full_text += chunk.text
+                                    message_placeholder.markdown(full_text + "▌")
+                            message_placeholder.markdown(full_text)
+                            success = True
+                            break
+                        except Exception:
+                            continue
+
+                if not success:
+                    full_text = "عذراً، يوجد ضغط مؤقت على الخادم الآن. يرجى المحاولة بعد قليل أو التواصل معنا مباشرة عبر زر الواتساب بالأعلى."
+                    message_placeholder.markdown(full_text)
+
+                st.session_state.messages.append({"role": "assistant", "content": full_text})
+
+with tab_shop:
+    head_c1, head_c2 = st.columns([3, 1])
+    with head_c1:
+        st.subheader("🛒 المتوفر اليوم في محل سوق الزينة")
+    with head_c2:
+        if st.button("🔄 تحديث القائمة", use_container_width=True):
+            load_inventory_from_sheet.clear()
+            st.rerun()
+
+    if "cart" not in st.session_state:
+        st.session_state.cart = {}
+    if "confirmed_wa_url" not in st.session_state:
+        st.session_state.confirmed_wa_url = None
+    if "confirmed_signature" not in st.session_state:
+        st.session_state.confirmed_signature = None
+
+    def render_product_card(it, key_prefix="main", show_orders_badge=False):
+        with st.container(border=True):
+            c_info, c_action = st.columns([3, 1])
+            with c_info:
+                badge = "🟢 متوفر" if it["available"] else "🔴 غير متوفر"
+                price_display = f"{format_price(it['price'])} جنيه" if it["price"] > 0 else (it["raw_price"] or "تواصل للسعر")
+                st.markdown(f"**{it['product']}** — `{price_display}` | {badge}")
+                meta_parts = []
+                if it["notes"]:
+                    meta_parts.append(f"📌 {it['notes']}")
+                if it["expiry"]:
+                    meta_parts.append(f"⏳ ساري حتى {it['expiry']}")
+                if show_orders_badge and it.get("effective_orders", 0) > 0:
+                    meta_parts.append(f"⭐ طُلب {it['effective_orders']} مرة")
+                if meta_parts:
+                    st.caption("  •  ".join(meta_parts))
+            with c_action:
+                if it["available"]:
+                    if key_prefix == "top":
+                        cur = st.session_state.cart.get(it["id"], 0)
+                        lbl = f"➕ أضف ({cur})" if cur > 0 else "➕ أضف للسلة"
+                        if st.button(lbl, key=f"top_btn_{it['id']}", use_container_width=True):
+                            new_val = cur + 1
+                            st.session_state.cart[it["id"]] = new_val
+                            st.session_state[f"qty_{it['id']}"] = new_val
+                            st.rerun()
+                    else:
+                        current_qty = st.session_state.cart.get(it["id"], 0)
+                        new_qty = st.number_input(
+                            "الكمية",
+                            min_value=0,
+                            max_value=50,
+                            value=current_qty,
+                            step=1,
+                            key=f"qty_{it['id']}"
+                        )
+                        if new_qty > 0:
+                            st.session_state.cart[it["id"]] = new_qty
+                        elif it["id"] in st.session_state.cart:
+                            del st.session_state.cart[it["id"]]
+
+    if not sheet_csv_url:
+        st.info("لم يتم ربط رابط جدول الأسعار (`SHEET_CSV_URL`) في إعدادات `Secrets` بعد.")
+    elif not inventory_items:
+        st.warning("تعذّر قراءة المنتجات من الجدول. تأكد من صحة رابط `output=csv` وأن الصف الأول يحتوي على العناوين المطلوبة.")
+    else:
+        live_boost = get_live_order_boost()
+        for it in inventory_items:
+            it["effective_orders"] = it["orders"] + live_boost.get(it["product"], 0)
+
+        non_offer_cats = list(dict.fromkeys(it["category"] for it in inventory_items if not is_offer_category(it["category"])))
+        offer_cats = list(dict.fromkeys(it["category"] for it in inventory_items if is_offer_category(it["category"])))
+        filter_options = ["الكل"] + (["🔥 العروض"] if offer_cats else []) + ["⭐ الأكثر طلباً"] + non_offer_cats
+
+        f1, f2 = st.columns([1, 2])
+        with f1:
+            selected_cat = st.selectbox("القسم:", filter_options)
+        with f2:
+            search_q = st.text_input("ابحث عن سمكة أو منتج:", placeholder="مثلاً: جوبي، فايتر، سخان...")
+
+        show_only_avail = st.checkbox("إظهار المتوفر فقط", value=True)
+
+        def matches_filters(it):
+            if show_only_avail and not it["available"]:
+                return False
+            if search_q and search_q.strip().lower() not in (it["product"] + " " + it["notes"] + " " + it["category"]).lower():
+                return False
+            return True
+
+        filtered_all = [it for it in inventory_items if matches_filters(it)]
+        offers_list = [it for it in filtered_all if is_offer_category(it["category"])]
+        most_requested = sorted(
+            [it for it in filtered_all if it["available"] and not is_offer_category(it["category"]) and it["effective_orders"] > 0],
+            key=lambda x: x["effective_orders"],
+            reverse=True
+        )[:4]
+
+        shown_anything = False
+
+        if selected_cat in ("الكل", "🔥 العروض") and offers_list:
+            shown_anything = True
+            st.markdown("#### 🔥 العروض الحالية")
+            for it in offers_list:
+                render_product_card(it, key_prefix="main")
+
+        if selected_cat in ("الكل", "⭐ الأكثر طلباً"):
+            if most_requested:
+                shown_anything = True
+                st.markdown("#### ⭐ الأكثر طلباً في محل سوق الزينة")
+                for it in most_requested:
+                    render_product_card(it, key_prefix="top", show_orders_badge=True)
+            elif selected_cat == "⭐ الأكثر طلباً":
+                shown_anything = True
+                st.info("سيظهر هنا تلقائياً أكثر الأصناف طلباً بمجرد تسجيل أول طلبات العملاء.")
+
+        if selected_cat not in ("🔥 العروض", "⭐ الأكثر طلباً"):
+            regular_items = [
+                it for it in filtered_all
+                if not is_offer_category(it["category"]) and (selected_cat == "الكل" or it["category"] == selected_cat)
+            ]
+            grouped_cats = list(dict.fromkeys(it["category"] for it in regular_items))
+            for cat_name in grouped_cats:
+                shown_anything = True
+                st.markdown(f"#### 📂 {cat_name}")
+                for it in [x for x in regular_items if x["category"] == cat_name]:
+                    render_product_card(it, key_prefix="main")
+
+        if not shown_anything:
+            st.info("لا توجد منتجات مطابقة لبحثك حالياً.")
+
+        items_by_id = {it["id"]: it for it in inventory_items}
+        active_cart = {k: v for k, v in st.session_state.cart.items() if k in items_by_id and v > 0}
+
+        if active_cart:
+            st.divider()
+            st.subheader("🧾 سلة طلبك المبدئية")
+            total_cost = 0.0
+            order_lines = []
+            ordered_product_names = []
+
+            for item_id, qty in active_cart.items():
+                it = items_by_id[item_id]
+                sub = it["price"] * qty
+                total_cost += sub
+                sub_str = f" ({format_price(sub)} جنيه)" if it["price"] > 0 else ""
+                line = f"- {it['product']} × {qty}{sub_str}"
+                st.markdown(line)
+                order_lines.append(line)
+                ordered_product_names.append(it["product"])
+
+            if total_cost > 0:
+                st.success(f"**الإجمالي المبدئي:** {format_price(total_cost)} جنيه")
+
+            wa_order_msg = (
+                "السلام عليكم ورحمة الله وبركاته، محل سوق الزينة 🐠\n"
+                "أرغب في طلب الأصناف التالية:\n"
+                + "\n".join(order_lines)
+                + (f"\n\nالإجمالي المبدئي: {format_price(total_cost)} جنيه" if total_cost > 0 else "")
+                + "\nيرجى تأكيد التوفر وموعد الاستلام/التوصيل."
+            )
+            wa_url = f"https://wa.me/{WHATSAPP_NUMBER}?text={quote(wa_order_msg)}"
+            cart_signature = tuple(sorted(active_cart.items()))
+
+            b1, b2 = st.columns([3, 1])
+            with b1:
+                if st.session_state.confirmed_signature == cart_signature and st.session_state.confirmed_wa_url:
+                    st.link_button(
+                        "💬 اضغط هنا لإرسال الطلبية عبر واتساب الآن",
+                        st.session_state.confirmed_wa_url,
+                        use_container_width=True
+                    )
+                else:
+                    if st.button("✅ تجهيز الطلبية للإرسال عبر واتساب", use_container_width=True):
+                        log_order_to_sheet(order_webhook_url, ordered_product_names)
+                        st.session_state.confirmed_wa_url = wa_url
+                        st.session_state.confirmed_signature = cart_signature
+                        st.rerun()
+            with b2:
+                if st.button("🗑️ إفراغ السلة", use_container_width=True):
+                    st.session_state.cart = {}
+                    st.session_state.confirmed_wa_url = None
+                    st.session_state.confirmed_signature = None
+                    st.rerun()
+
+with tab_calc:
+    st.subheader("🧮 احسب سعة حوضك والمعدات المناسبة بدقة")
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        length_cm = st.number_input("الطول (سم)", min_value=15, max_value=300, value=60, step=5)
+    with c2:
+        width_cm = st.number_input("العرض (سم)", min_value=15, max_value=150, value=30, step=5)
+    with c3:
+        height_cm = st.number_input("الارتفاع (سم)", min_value=15, max_value=150, value=40, step=5)
+
+    tank_type = st.radio(
+        "نوع الأسماك أو الحوض:",
+        ["أسماك استوائية عادية", "جولدن فيش / سيكليد (فلترة أقوى)", "فايتر أو جمبري (تيار هادئ)"],
+        horizontal=True
+    )
+
+    liters = round((length_cm * width_cm * height_cm) / 1000, 1)
+    gallons = round(liters * 0.264, 1)
+
+    standard_heaters = [25, 50, 75, 100, 150, 200, 300]
+    heater_watt = next((w for w in standard_heaters if w >= liters), int(round(liters / 50) * 50))
+
+    if "جولدن" in tank_type:
+        filter_min, filter_max = int(liters * 6), int(liters * 8)
+        filter_tip = "يُفضّل فلتر خارجي (كانستر) أو فلتر قوي بميديا بيولوجية كبيرة."
+    elif "فايتر" in tank_type:
+        filter_min, filter_max = int(liters * 2), int(liters * 3)
+        filter_tip = "يُفضّل فلتر إسفنجي بمضخة هواء أو فلتر شلال بتيار هادئ جداً."
+    else:
+        filter_min, filter_max = int(liters * 4), int(liters * 6)
+        filter_tip = "يناسبك فلتر شلال خارجي أو فلتر داخلي/كانستر حسب حجم الحوض."
+
+    weekly_change = round(liters * 0.25, 1)
+
+    st.divider()
+    m1, m2, m3 = st.columns(3)
+    m1.metric("💧 سعة الحوض", f"{liters} لتر", f"≈ {gallons} جالون")
+    m2.metric("🌡️ السخان المقترح", f"{heater_watt} واط", "1 واط لكل لتر")
+    m3.metric("⚙️ قوة الفلتر", f"{filter_min}-{filter_max}", "لتر / ساعة")
+
+    st.info(f"💡 **نصيحة التجهيز:** {filter_tip}\n\n🚿 **التغيير الأسبوعي المقترح (25%):** حوالي **{weekly_change} لتراً** أسبوعياً مع مزيل الكلور.")
+
+    wa_calc_text = (
+        f"السلام عليكم محل سوق الزينة، لدي حوض مقاس {length_cm}×{width_cm}×{height_cm} سم "
+        f"(سعة {liters} لتر - {tank_type})، أرغب في الاستفسار عن توفر وأسعار: "
+        f"سخان {heater_watt} واط، وفلتر بقوة {filter_min}-{filter_max} لتر/ساعة، ومزيل كلور."
+    )
+    st.link_button(
+        "🛒 اطلب هذه المعدات عبر واتساب المحل",
+        f"https://wa.me/{WHATSAPP_NUMBER}?text={quote(wa_calc_text)}",
+        use_container_width=True
+    )
+
+with tab_compat:
+    st.subheader("🐠 اختبر توافق الأسماك قبل الشراء")
+    selected_fish = st.multiselect(
+        "اختر نوعين أو أكثر من القائمة:",
+        options=list(FISH_DB.keys()),
+        placeholder="اضغط لاختيار أنواع الأسماك..."
+    )
+
+    if len(selected_fish) == 1:
+        info = FISH_DB[selected_fish[0]]
+        st.info(f"**{selected_fish[0]}:** الحرارة المثالية **{info['temp'][0]}-{info['temp'][1]} م°** | أقل حجم حوض: **{info['min_l']} لتراً**.\n\n📌 {info['note']}")
+    elif len(selected_fish) >= 2:
+        issues, warnings, temp_range, min_l = check_compatibility(selected_fish)
+
+        if issues:
+            st.error("### ⛔ غير متوافقة معاً")
+            for err in issues:
+                st.markdown(err)
+        elif warnings:
+            st.warning("### ⚠️ متوافقة بشروط وتحذيرات")
+            for w in warnings:
+                st.markdown(w)
+        else:
+            st.success("### ✅ متوافقة تماماً ويمكن تربيتها معاً!")
+
+        if temp_range[0] <= temp_range[1]:
+            st.markdown(f"- **🌡️ درجة الحرارة المشتركة المناسبة:** من **{temp_range[0]}** إلى **{temp_range[1]} م°**")
+        st.markdown(f"- **📐 الحد الأدنى لحجم الحوض المقترح:** **{min_l} لتراً** فأكثر")
+
+        with st.expander("📋 ملاحظات سريعة عن كل نوع اخترته"):
+            for name in selected_fish:
+                st.markdown(f"- **{name}:** {FISH_DB[name]['note']}")
+
+        wa_compat_text = f"السلام عليكم محل سوق الزينة، أرغب في الاستفسار عن توفر وأسعار هذه الأنواع: {'، '.join(selected_fish)}."
+        st.link_button(
+            "💬 استفسر عن توفر هذه الأنواع عبر واتساب",
+            f"https://wa.me/{WHATSAPP_NUMBER}?text={quote(wa_compat_text)}",
+            use_container_width=True
+        )
