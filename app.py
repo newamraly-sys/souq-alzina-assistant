@@ -5,6 +5,10 @@ from groq import Groq
 from google import genai
 from google.genai import types
 
+# === عدّل رقم واتساب المحل هنا (بكود الدولة بدون +) ===
+WHATSAPP_NUMBER = "201063512728"
+WHATSAPP_URL = f"https://wa.me/{WHATSAPP_NUMBER}?text=السلام%20عليكم%20ورحمة%20الله%20وبركاته،%20أرغب%20في%20الاستفسار%20من%20محل%20سوق%20الزينة"
+
 st.set_page_config(
     page_title="مساعد محل سوق الزينة الذكي",
     page_icon="🐠",
@@ -13,17 +17,18 @@ st.set_page_config(
 
 st.markdown("""
 <style>
-html, body, [class*="css"], .stApp, .stMarkdown, .stChatMessage, textarea, input, button {
+html, body, [class*="css"], .stApp, .stMarkdown, .stChatMessage, textarea, input, button, a {
     direction: rtl !important;
     text-align: right !important;
 }
 h1, .subtitle {
     text-align: center !important;
 }
-.stButton > button {
+.stButton > button, .stLinkButton > a {
     width: 100%;
-    text-align: right !important;
-    justify-content: flex-start !important;
+    text-align: center !important;
+    justify-content: center !important;
+    border-radius: 10px !important;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -133,7 +138,7 @@ def build_system_prompt(knowledge_text):
 1. الهوية والأسلوب: خاطب العميل بلطف ووضوح باللغة العربية الفصحى المبسطة، وعرّف نفسك دائماً كمساعد «محل سوق الزينة».
 2. الاعتماد على المراجع والدقة: استند أولاً إلى قاعدة المعرفة المرفقة أدناه، ويمكنك استكمال التفاصيل العلمية الدقيقة في أسماك الزينة والحيوانات الأليفة عند الحاجة، مع ذكر الأرقام بدقة (درجة الحرارة، حجم الحوض، التوافق، ونظام التغذية).
 3. الأمان البيطري: في الحالات الخطيرة أو الطارئة، قدّم الإسعاف الأولي الآمن فقط ووجّه العميل فوراً لزيارة طبيب بيطري مختص، ولا تصف أبداً أدوية بشرية أو جرعات عشوائية.
-4. الأسعار والتوفر: لا تخمّن أي سعر أو توفر منتج غير مذكور في ملفات المحل؛ بل وجّه العميل بلطف للتواصل مباشرة مع إدارة «محل سوق الزينة».
+4. الأسعار والتوفر: لا تخمّن أي سعر أو توفر منتج غير مذكور في ملفات المحل؛ بل وجّه العميل بلطف للتواصل مباشرة مع إدارة «محل سوق الزينة» عبر زر الواتساب الموجود أعلى الصفحة.
 5. التنظيم: اعرض الإجابة في نقاط واضحة ومباشرة وسهلة القراءة.
 
 --- قاعدة المعرفة المعتمدة لمحل سوق الزينة ---
@@ -152,6 +157,18 @@ st.markdown(
     unsafe_allow_html=True
 )
 
+# شريط الأزرار العلوي: واتساب المحل + محادثة جديدة
+top_col1, top_col2 = st.columns(2)
+with top_col1:
+    st.link_button("💬 تواصل معنا عبر واتساب", WHATSAPP_URL, use_container_width=True)
+with top_col2:
+    if st.button("🔄 محادثة جديدة", use_container_width=True):
+        st.session_state.messages = []
+        st.session_state.selected_example = None
+        st.rerun()
+
+st.divider()
+
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
@@ -168,7 +185,7 @@ if len(st.session_state.messages) == 0:
     col1, col2 = st.columns(2)
     for i, ex in enumerate(examples):
         with (col1 if i % 2 == 0 else col2):
-            if st.button(ex, key=f"ex_{i}"):
+            if st.button(ex, key=f"ex_{i}", use_container_width=True):
                 st.session_state.selected_example = ex
                 st.rerun()
 
@@ -194,22 +211,18 @@ if prompt:
         else:
             message_placeholder = st.empty()
             full_text = ""
-            errors_log = []
             success = False
 
             relevant_kb = select_relevant_knowledge(prompt)
             system_prompt = build_system_prompt(relevant_kb)
 
-            # المحاولة الأولى: الجلب التلقائي لأسرع نموذج متاح على Groq
+            # المحاولة الأولى: Groq السريع
             if groq_client:
                 groq_messages = [{"role": "system", "content": system_prompt}]
                 for item in st.session_state.messages[-5:]:
                     groq_messages.append({"role": item["role"], "content": item["content"]})
 
-                groq_models = get_active_groq_models(groq_client)
-                if not groq_models:
-                    errors_log.append("[Groq]: لم يتم العثور على نماذج نصية متاحة في الحساب")
-                for current_model in groq_models:
+                for current_model in get_active_groq_models(groq_client):
                     try:
                         stream = groq_client.chat.completions.create(
                             model=current_model,
@@ -226,19 +239,17 @@ if prompt:
                         message_placeholder.markdown(full_text)
                         success = True
                         break
-                    except Exception as e:
-                        errors_log.append(f"[Groq - {current_model}]: {e}")
+                    except Exception:
                         continue
 
-            # المحاولة الاحتياطية: نماذج Gemini المحدثة
+            # المحاولة الاحتياطية: Gemini
             if not success and gemini_client:
                 contents = []
                 for item in st.session_state.messages[-5:]:
                     role = "model" if item["role"] == "assistant" else "user"
                     contents.append(types.Content(role=role, parts=[types.Part.from_text(text=item["content"])]))
 
-                gemini_models = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
-                for current_model in gemini_models:
+                for current_model in ["gemini-3.5-flash-lite", "gemini-3.8-flash"]:
                     try:
                         response_stream = gemini_client.models.generate_content_stream(
                             model=current_model,
@@ -256,13 +267,11 @@ if prompt:
                         message_placeholder.markdown(full_text)
                         success = True
                         break
-                    except Exception as e:
-                        errors_log.append(f"[Gemini - {current_model}]: {e}")
+                    except Exception:
                         continue
 
             if not success:
-                details = "\n".join(errors_log)
-                full_text = f"عذراً، تعذّر الاتصال بالخوادم حالياً.\n\n**سجل التشخيص:**\n```\n{details}\n```"
+                full_text = "عذراً، يوجد ضغط مؤقت على الخادم الآن. يرجى المحاولة بعد قليل أو التواصل معنا مباشرة عبر زر الواتساب بالأعلى."
                 message_placeholder.markdown(full_text)
 
             st.session_state.messages.append({"role": "assistant", "content": full_text})
