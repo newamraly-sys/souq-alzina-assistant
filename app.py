@@ -90,7 +90,7 @@ def get_active_groq_models(_client):
 
 docs_dict = load_all_references()
 
-def select_relevant_knowledge(user_query, max_chars=9000):
+def select_relevant_knowledge(user_query, max_chars=10000):
     q = user_query.lower()
     selected = []
     used_keys = set()
@@ -100,27 +100,29 @@ def select_relevant_knowledge(user_query, max_chars=9000):
             selected.append(v)
             used_keys.add(k)
 
-    pet_keywords = ["قط", "قطة", "قطط", "كلب", "طائر", "طيور", "بادجي", "كوكتيل", "كناري", "روز", "سلحفاة", "سلحفاتي", "سلاحف", "تطعيم", "ديدان", "سام", "أطعمة"]
-    disease_keywords = ["مرض", "أمراض", "علاج", "نقط", "بيضاء", "تعفن", "زعانف", "فطريات", "استسقاء", "مثانة", "تأقلم", "أمونيا", "مات", "خمول"]
-    fish_keywords = ["سمك", "أسماك", "حوض", "أحواض", "جولدن", "جوبي", "فايتر", "بيتا", "مولي", "بلاتي", "أنجل", "أوسكار", "بليكو", "نيون", "تايجر", "سيكليد", "توافق", "فلتر", "سخان", "ماء", "دورة"]
+    routes = [
+        (["قط", "قطة", "قطط", "كلب", "طائر", "طيور", "بادجي", "كوكتيل", "كناري", "روز", "سلحفاة", "سلحفاتي", "سلاحف", "تطعيم", "ديدان", "سام", "أطعمة"],
+         ["pet", "cat", "bird", "03_", "06_"]),
+        (["مرض", "أمراض", "علاج", "نقط", "بيضاء", "تعفن", "زعانف", "فطريات", "استسقاء", "مثانة", "تأقلم", "مات", "خمول"],
+         ["disease", "05_", "02_"]),
+        (["فلتر", "فلاتر", "ميديا", "سيراميك", "فحم", "دورة", "نيتروجين", "أمونيا", "نيتريت", "نيترات", "كلور", "حموضة", "ph", "عسر", "تغيير", "كيمياء"],
+         ["water", "filtration", "07_", "02_"]),
+        (["نبات", "نباتات", "مزروع", "طحالب", "طحلب", "إضاءة", "انارة", "تربة", "سماد", "تسميد", "co2", "أنوبیاس", "جافا", "عكر", "أخضر"],
+         ["planted", "algae", "08_"]),
+        (["أكل", "طعام", "تغذية", "إطعام", "صيام", "أرتيميا", "تفريخ", "تزاوج", "بيض", "ولادة", "حامل", "زريعة", "صغار", "ذكر", "أنثى"],
+         ["nutrition", "breeding", "09_"]),
+        (["حساب", "سعة", "لتر", "سخان", "واط", "حجر", "ملح", "كهرباء", "انقطاع", "صيف", "حر", "تبريد", "مروحة", "شتاء", "ثلج"],
+         ["equipment", "emergencies", "10_"]),
+        (["سمك", "أسماك", "حوض", "أحواض", "جولدن", "جوبي", "فايتر", "بيتا", "مولي", "بلاتي", "أنجل", "أوسكار", "بليكو", "نيون", "تايجر", "سيكليد", "توافق"],
+         ["fish", "compat", "02_", "04_"]),
+    ]
 
-    is_pet = any(w in q for w in pet_keywords)
-    is_disease = any(w in q for w in disease_keywords)
-    is_fish = any(w in q for w in fish_keywords)
-
-    for k, v in docs_dict.items():
-        if k in used_keys:
-            continue
-        kl = k.lower()
-        if is_pet and any(x in kl for x in ["pet", "cat", "bird", "03_", "06_"]):
-            selected.append(v)
-            used_keys.add(k)
-        elif is_disease and any(x in kl for x in ["disease", "05_", "02_"]):
-            selected.append(v)
-            used_keys.add(k)
-        elif is_fish and any(x in kl for x in ["fish", "compat", "02_", "04_"]):
-            selected.append(v)
-            used_keys.add(k)
+    for keywords, file_tags in routes:
+        if any(w in q for w in keywords):
+            for k, v in docs_dict.items():
+                if k not in used_keys and any(t in k.lower() for t in file_tags):
+                    selected.append(v)
+                    used_keys.add(k)
 
     if len(selected) <= 1:
         for k, v in docs_dict.items():
