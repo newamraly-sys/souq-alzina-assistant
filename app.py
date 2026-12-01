@@ -24,7 +24,6 @@ st.set_page_config(
 )
 
 st.markdown("""
-st.markdown("""
 <style>
 html, body, [class*="css"], .stApp, .stMarkdown, .stChatMessage, textarea, input, button, a, .stTabs {
     direction: rtl !important;
@@ -54,7 +53,6 @@ div[data-testid="stMetricValue"], div[data-testid="stMetricLabel"] {
 }
 </style>
 """, unsafe_allow_html=True)
-
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
 def get_egypt_today():
