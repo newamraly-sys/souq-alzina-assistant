@@ -245,4 +245,5 @@ docs_dict = load_all_references()
 sheet_csv_url = st.secrets.get("SHEET_CSV_URL") if "SHEET_CSV_URL" in st.secrets else os.environ.get("SHEET_CSV_URL", "")
 order_webhook_url = st.secrets.get("ORDER_WEBHOOK_URL") if "ORDER_WEBHOOK_URL" in st.secrets else os.environ.get("ORDER_WEBHOOK_URL", "")
 
-inventory_items
+inventory_items = load_inventory_from_sheet(sheet_csv_url)
+inventory_text = build_inventory_text(inventory_items)
