@@ -2,7 +2,9 @@ import os
 import io
 import csv
 import re
+import json
 import base64
+from datetime import datetime, timezone, timedelta
 from urllib.request import urlopen, Request
 from urllib.parse import quote
 import streamlit as st
@@ -42,16 +44,64 @@ div[data-testid="stMetricValue"], div[data-testid="stMetricLabel"] {
 </style>
 """, unsafe_allow_html=True)
 
+ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+def get_egypt_today():
+    return datetime.now(timezone(timedelta(hours=2))).date()
+
 def parse_price(raw_val):
     if not raw_val:
         return 0.0
-    trans = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
-    cleaned = str(raw_val).translate(trans).replace(",", "")
+    cleaned = str(raw_val).translate(ARABIC_DIGITS).replace(",", "")
     match = re.search(r"\d+(\.\d+)?", cleaned)
     return float(match.group()) if match else 0.0
 
+def parse_int(raw_val):
+    if not raw_val:
+        return 0
+    cleaned = str(raw_val).translate(ARABIC_DIGITS).replace(",", "")
+    match = re.search(r"\d+", cleaned)
+    return int(match.group()) if match else 0
+
+def parse_expiry_date(raw_val):
+    if not raw_val:
+        return None
+    cleaned = str(raw_val).translate(ARABIC_DIGITS).strip()
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(cleaned, fmt).date()
+        except ValueError:
+            continue
+    return None
+
 def format_price(num):
     return str(int(num)) if num == int(num) else f"{num:.2f}"
+
+def is_offer_category(cat_name):
+    return any(w in cat_name for w in ["عروض", "عرض", "باقات", "توفير"])
+
+@st.cache_resource
+def get_live_order_boost():
+    return {}
+
+def log_order_to_sheet(webhook_url, product_names):
+    boost = get_live_order_boost()
+    for name in product_names:
+        boost[name] = boost.get(name, 0) + 1
+    if not webhook_url or not product_names:
+        return
+    try:
+        payload = json.dumps({"products": product_names}).encode("utf-8")
+        req = Request(
+            webhook_url,
+            data=payload,
+            headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
+            method="POST"
+        )
+        with urlopen(req, timeout=6) as _:
+            pass
+    except Exception:
+        pass
 
 @st.cache_data(ttl=120)
 def load_inventory_from_sheet(csv_url):
@@ -62,18 +112,26 @@ def load_inventory_from_sheet(csv_url):
         with urlopen(req, timeout=10) as resp:
             content = resp.read().decode("utf-8-sig")
         reader = csv.DictReader(io.StringIO(content))
+        today = get_egypt_today()
         items = []
         for idx, row in enumerate(reader):
             clean_row = {(k or "").strip(): (v or "").strip() for k, v in row.items()}
             product = clean_row.get("المنتج", "")
             if not product:
                 continue
+            exp_date = parse_expiry_date(clean_row.get("تاريخ الانتهاء", ""))
+            # إخفاء العروض أو الأصناف المنتهية الصلاحية تلقائياً
+            if exp_date and exp_date < today:
+                continue
+
             category = clean_row.get("القسم", "عام") or "عام"
             raw_price = clean_row.get("السعر", "")
             price_num = parse_price(raw_price)
             status = clean_row.get("التوفر", "متوفر")
             notes = clean_row.get("ملاحظات", "")
+            orders_count = parse_int(clean_row.get("عدد الطلبات", "0"))
             is_available = not any(w in status for w in ["غير متوفر", "نفد", "نفذ", "منتهي", "لا"])
+
             items.append({
                 "id": f"item_{idx}",
                 "category": category,
@@ -83,6 +141,8 @@ def load_inventory_from_sheet(csv_url):
                 "status": status or "متوفر",
                 "available": is_available,
                 "notes": notes,
+                "expiry": exp_date.strftime("%Y-%m-%d") if exp_date else "",
+                "orders": orders_count,
             })
         return items
     except Exception:
@@ -95,7 +155,8 @@ def build_inventory_text(items, max_chars=3500):
     for it in items:
         price_str = f"{format_price(it['price'])} جنيه" if it["price"] > 0 else (it["raw_price"] or "حسب الحجم")
         note_str = f" ({it['notes']})" if it["notes"] else ""
-        lines.append(f"- [{it['category']}] {it['product']} | السعر: {price_str} | الحالة: {it['status']}{note_str}")
+        exp_str = f" | ساري حتى: {it['expiry']}" if it["expiry"] else ""
+        lines.append(f"- [{it['category']}] {it['product']} | السعر: {price_str} | الحالة: {it['status']}{exp_str}{note_str}")
     return "\n".join(lines)[:max_chars]
 
 @st.cache_resource
@@ -159,6 +220,8 @@ def get_active_groq_models(_client, vision_only=False):
 
 docs_dict = load_all_references()
 sheet_csv_url = st.secrets.get("SHEET_CSV_URL") if "SHEET_CSV_URL" in st.secrets else os.environ.get("SHEET_CSV_URL", "")
+order_webhook_url = st.secrets.get("ORDER_WEBHOOK_URL") if "ORDER_WEBHOOK_URL" in st.secrets else os.environ.get("ORDER_WEBHOOK_URL", "")
+
 inventory_items = load_inventory_from_sheet(sheet_csv_url)
 inventory_text = build_inventory_text(inventory_items)
 
@@ -217,7 +280,7 @@ def build_system_prompt(knowledge_text):
 2. الاعتماد على المراجع والدقة: استند أولاً إلى قاعدة المعرفة المرفقة أدناه، ويمكنك استكمال التفاصيل العلمية الدقيقة في أسماك الزينة والحيوانات الأليفة عند الحاجة، مع ذكر الأرقام بدقة (درجة الحرارة، حجم الحوض، التوافق، ونظام التغذية).
 3. تحليل الصور: عند إرفاق صورة، حدّد نوع السمكة أو الحيوان أو المشكلة الظاهرة بدقة، واذكر أن التشخيص بالصور مبدئي، مع تقديم الإسعاف الآمن والخطوات العملية.
 4. الأمان البيطري: في الحالات الخطيرة أو الطارئة، قدّم الإسعاف الأولي الآمن فقط ووجّه العميل فوراً لزيارة طبيب بيطري مختص، ولا تصف أبداً أدوية بشرية أو جرعات عشوائية.
-5. الأسعار والتوفر المباشر: إذا سأل العميل عن سعر أو توفر منتج، راجع أولاً «قائمة الأسعار والتوفر الحالية» أدناه وأجبه بدقة مع دعوته للطلب عبر تبويب «المتوفر اليوم وسلة واتساب». أما المنتجات غير الموجودة في القائمة فلا تخمّن سعرها، بل وجّهه بلطف للتواصل عبر زر الواتساب بالأعلى.
+5. الأسعار والتوفر المباشر: إذا سأل العميل عن سعر أو توفر منتج أو عروض، راجع أولاً «قائمة الأسعار والتوفر الحالية» أدناه وأجبه بدقة مع دعوته للطلب عبر تبويب «المتوفر اليوم وسلة واتساب». أما المنتجات غير الموجودة في القائمة فلا تخمّن سعرها، بل وجّهه بلطف للتواصل عبر زر الواتساب بالأعلى.
 6. التنظيم: اعرض الإجابة في نقاط واضحة ومباشرة وسهلة القراءة.
 
 --- قائمة الأسعار والتوفر الحالية في محل سوق الزينة ---
@@ -291,7 +354,7 @@ gemini_client = genai.Client(api_key=gemini_api_key) if gemini_api_key else None
 
 st.title("🐠🐾 مساعد محل سوق الزينة الذكي")
 st.markdown(
-    '<p class="subtitle">استشارات بالمحادثة والصور • المتوفر اليوم والأسعار • حاسبة الأحواض • فحص التوافق</p>',
+    '<p class="subtitle">استشارات بالمحادثة والصور • العروض والمتوفر اليوم • حاسبة الأحواض • فحص التوافق</p>',
     unsafe_allow_html=True
 )
 
@@ -339,7 +402,7 @@ with tab_chat:
 
     if len(st.session_state.messages) == 0:
         examples = [
-            "ما هي الأسماك والمستلزمات المتوفرة اليوم وأسعارها؟",
+            "ما هي العروض والأسماك المتوفرة اليوم وأسعارها؟",
             "هل يمكنني تربية سمكة الجولدن فيش مع الجوبي في نفس الحوض؟",
             "كيف أجهّز حوض سمك جديد قبل وضع الأسماك؟",
             "الكهرباء قطعت عندي وعندي فلتر خارجي، كيف أتصرف؟"
@@ -357,7 +420,7 @@ with tab_chat:
                 st.image(msg["image_bytes"], width=240)
             st.markdown(msg["content"])
 
-    prompt = st.chat_input("اكتب سؤالك هنا (أو اسأل عن الأسعار والصور)...")
+    prompt = st.chat_input("اكتب سؤالك هنا (أو اسأل عن الأسعار والعروض والصور)...")
 
     if st.session_state.selected_example:
         prompt = st.session_state.selected_example
@@ -474,7 +537,7 @@ with tab_chat:
                 st.session_state.messages.append({"role": "assistant", "content": full_text})
 
 # ==========================================
-# التبويب 2: المتوفر اليوم وسلة واتساب
+# التبويب 2: العروض + الأكثر طلباً تلقائياً + الأقسام + سلة واتساب
 # ==========================================
 with tab_shop:
     head_c1, head_c2 = st.columns([3, 1])
@@ -487,62 +550,125 @@ with tab_shop:
 
     if "cart" not in st.session_state:
         st.session_state.cart = {}
+    if "confirmed_wa_url" not in st.session_state:
+        st.session_state.confirmed_wa_url = None
+    if "confirmed_signature" not in st.session_state:
+        st.session_state.confirmed_signature = None
+
+    def render_product_card(it, key_prefix="main", show_orders_badge=False):
+        with st.container(border=True):
+            c_info, c_action = st.columns([3, 1])
+            with c_info:
+                badge = "🟢 متوفر" if it["available"] else "🔴 غير متوفر"
+                price_display = f"{format_price(it['price'])} جنيه" if it["price"] > 0 else (it["raw_price"] or "تواصل للسعر")
+                st.markdown(f"**{it['product']}** — `{price_display}` | {badge}")
+                meta_parts = []
+                if it["notes"]:
+                    meta_parts.append(f"📌 {it['notes']}")
+                if it["expiry"]:
+                    meta_parts.append(f"⏳ ساري حتى {it['expiry']}")
+                if show_orders_badge and it.get("effective_orders", 0) > 0:
+                    meta_parts.append(f"⭐ طُلب {it['effective_orders']} مرة")
+                if meta_parts:
+                    st.caption("  •  ".join(meta_parts))
+            with c_action:
+                if it["available"]:
+                    if key_prefix == "top":
+                        cur = st.session_state.cart.get(it["id"], 0)
+                        lbl = f"➕ أضف ({cur})" if cur > 0 else "➕ أضف للسلة"
+                        if st.button(lbl, key=f"top_btn_{it['id']}", use_container_width=True):
+                            new_val = cur + 1
+                            st.session_state.cart[it["id"]] = new_val
+                            st.session_state[f"qty_{it['id']}"] = new_val
+                            st.rerun()
+                    else:
+                        current_qty = st.session_state.cart.get(it["id"], 0)
+                        new_qty = st.number_input(
+                            "الكمية",
+                            min_value=0,
+                            max_value=50,
+                            value=current_qty,
+                            step=1,
+                            key=f"qty_{it['id']}"
+                        )
+                        if new_qty > 0:
+                            st.session_state.cart[it["id"]] = new_qty
+                        elif it["id"] in st.session_state.cart:
+                            del st.session_state.cart[it["id"]]
 
     if not sheet_csv_url:
         st.info("لم يتم ربط رابط جدول الأسعار (`SHEET_CSV_URL`) في إعدادات `Secrets` بعد.")
     elif not inventory_items:
-        st.warning("تعذّر قراءة المنتجات من الجدول. تأكد من صحة رابط `output=csv` وأن الصف الأول يحتوي على العناوين: القسم، المنتج، السعر، التوفر، ملاحظات.")
+        st.warning("تعذّر قراءة المنتجات من الجدول. تأكد من صحة رابط `output=csv` وأن الصف الأول يحتوي على العناوين المطلوبة.")
     else:
-        categories = ["الكل"] + sorted(list({it["category"] for it in inventory_items}))
+        live_boost = get_live_order_boost()
+        for it in inventory_items:
+            it["effective_orders"] = it["orders"] + live_boost.get(it["product"], 0)
+
+        non_offer_cats = list(dict.fromkeys(it["category"] for it in inventory_items if not is_offer_category(it["category"])))
+        offer_cats = list(dict.fromkeys(it["category"] for it in inventory_items if is_offer_category(it["category"])))
+        filter_options = ["الكل"] + (["🔥 العروض"] if offer_cats else []) + ["⭐ الأكثر طلباً"] + non_offer_cats
+
         f1, f2 = st.columns([1, 2])
         with f1:
-            selected_cat = st.selectbox("القسم:", categories)
+            selected_cat = st.selectbox("القسم:", filter_options)
         with f2:
             search_q = st.text_input("ابحث عن سمكة أو منتج:", placeholder="مثلاً: جوبي، فايتر، سخان...")
 
         show_only_avail = st.checkbox("إظهار المتوفر فقط", value=True)
 
-        filtered = []
-        for it in inventory_items:
-            if selected_cat != "الكل" and it["category"] != selected_cat:
-                continue
+        def matches_filters(it):
             if show_only_avail and not it["available"]:
-                continue
-            if search_q and search_q.strip().lower() not in (it["product"] + " " + it["notes"]).lower():
-                continue
-            filtered.append(it)
+                return False
+            if search_q and search_q.strip().lower() not in (it["product"] + " " + it["notes"] + " " + it["category"]).lower():
+                return False
+            return True
 
-        if not filtered:
+        filtered_all = [it for it in inventory_items if matches_filters(it)]
+        offers_list = [it for it in filtered_all if is_offer_category(it["category"])]
+        most_requested = sorted(
+            [it for it in filtered_all if it["available"] and not is_offer_category(it["category"]) and it["effective_orders"] > 0],
+            key=lambda x: x["effective_orders"],
+            reverse=True
+        )[:4]
+
+        shown_anything = False
+
+        # 1) قسم العروض أولاً
+        if selected_cat in ("الكل", "🔥 العروض") and offers_list:
+            shown_anything = True
+            st.markdown("#### 🔥 العروض الحالية")
+            for it in offers_list:
+                render_product_card(it, key_prefix="main")
+
+        # 2) قسم الأكثر طلباً تلقائياً بناءً على الطلب الفعلي
+        if selected_cat in ("الكل", "⭐ الأكثر طلباً"):
+            if most_requested:
+                shown_anything = True
+                st.markdown("#### ⭐ الأكثر طلباً في محل سوق الزينة")
+                for it in most_requested:
+                    render_product_card(it, key_prefix="top", show_orders_badge=True)
+            elif selected_cat == "⭐ الأكثر طلباً":
+                shown_anything = True
+                st.info("سيظهر هنا تلقائياً أكثر الأصناف طلباً بمجرد تسجيل أول طلبات العملاء.")
+
+        # 3) بقية الأقسام بنفس ترتيب الجدول
+        if selected_cat not in ("🔥 العروض", "⭐ الأكثر طلباً"):
+            regular_items = [
+                it for it in filtered_all
+                if not is_offer_category(it["category"]) and (selected_cat == "الكل" or it["category"] == selected_cat)
+            ]
+            grouped_cats = list(dict.fromkeys(it["category"] for it in regular_items))
+            for cat_name in grouped_cats:
+                shown_anything = True
+                st.markdown(f"#### 📂 {cat_name}")
+                for it in [x for x in regular_items if x["category"] == cat_name]:
+                    render_product_card(it, key_prefix="main")
+
+        if not shown_anything:
             st.info("لا توجد منتجات مطابقة لبحثك حالياً.")
-        else:
-            for it in filtered:
-                with st.container(border=True):
-                    c_info, c_qty = st.columns([3, 1])
-                    with c_info:
-                        badge = "🟢 متوفر" if it["available"] else "🔴 غير متوفر"
-                        price_display = f"{format_price(it['price'])} جنيه" if it["price"] > 0 else (it["raw_price"] or "تواصل للسعر")
-                        st.markdown(f"**{it['product']}** — `{price_display}` | {badge}")
-                        if it["notes"]:
-                            st.caption(f"📌 {it['notes']} ({it['category']})")
-                        else:
-                            st.caption(f"📂 {it['category']}")
-                    with c_qty:
-                        if it["available"]:
-                            current_qty = st.session_state.cart.get(it["id"], 0)
-                            new_qty = st.number_input(
-                                "الكمية",
-                                min_value=0,
-                                max_value=50,
-                                value=current_qty,
-                                step=1,
-                                key=f"qty_{it['id']}"
-                            )
-                            if new_qty > 0:
-                                st.session_state.cart[it["id"]] = new_qty
-                            elif it["id"] in st.session_state.cart:
-                                del st.session_state.cart[it["id"]]
 
-        # عرض ملخص السلة وزر واتساب
+        # سلة الطلب وتأكيد الإرسال لواتساب مع تسجيل الطلب تلقائياً
         items_by_id = {it["id"]: it for it in inventory_items}
         active_cart = {k: v for k, v in st.session_state.cart.items() if k in items_by_id and v > 0}
 
@@ -551,6 +677,8 @@ with tab_shop:
             st.subheader("🧾 سلة طلبك المبدئية")
             total_cost = 0.0
             order_lines = []
+            ordered_product_names = []
+
             for item_id, qty in active_cart.items():
                 it = items_by_id[item_id]
                 sub = it["price"] * qty
@@ -559,6 +687,7 @@ with tab_shop:
                 line = f"- {it['product']} × {qty}{sub_str}"
                 st.markdown(line)
                 order_lines.append(line)
+                ordered_product_names.append(it["product"])
 
             if total_cost > 0:
                 st.success(f"**الإجمالي المبدئي:** {format_price(total_cost)} جنيه")
@@ -570,17 +699,28 @@ with tab_shop:
                 + (f"\n\nالإجمالي المبدئي: {format_price(total_cost)} جنيه" if total_cost > 0 else "")
                 + "\nيرجى تأكيد التوفر وموعد الاستلام/التوصيل."
             )
+            wa_url = f"https://wa.me/{WHATSAPP_NUMBER}?text={quote(wa_order_msg)}"
+            cart_signature = tuple(sorted(active_cart.items()))
 
             b1, b2 = st.columns([3, 1])
             with b1:
-                st.link_button(
-                    "💬 إرسال الطلبية عبر واتساب المحل",
-                    f"https://wa.me/{WHATSAPP_NUMBER}?text={quote(wa_order_msg)}",
-                    use_container_width=True
-                )
+                if st.session_state.confirmed_signature == cart_signature and st.session_state.confirmed_wa_url:
+                    st.link_button(
+                        "💬 اضغط هنا لإرسال الطلبية عبر واتساب الآن",
+                        st.session_state.confirmed_wa_url,
+                        use_container_width=True
+                    )
+                else:
+                    if st.button("✅ تجهيز الطلبية للإرسال عبر واتساب", use_container_width=True):
+                        log_order_to_sheet(order_webhook_url, ordered_product_names)
+                        st.session_state.confirmed_wa_url = wa_url
+                        st.session_state.confirmed_signature = cart_signature
+                        st.rerun()
             with b2:
                 if st.button("🗑️ إفراغ السلة", use_container_width=True):
                     st.session_state.cart = {}
+                    st.session_state.confirmed_wa_url = None
+                    st.session_state.confirmed_signature = None
                     st.rerun()
 
 # ==========================================
