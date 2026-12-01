@@ -60,6 +60,29 @@ def load_all_references():
 
     return docs
 
+@st.cache_data(ttl=3600)
+def get_active_groq_models(_client):
+    try:
+        models_resp = _client.models.list()
+        excluded = (
+            "whisper", "tts", "playai", "orpheus", "guard",
+            "safeguard", "embed", "rerank", "moderation", "audio"
+        )
+        active = [
+            m.id for m in models_resp.data
+            if not any(bad in m.id.lower() for bad in excluded)
+        ]
+        priority = ("llama-4", "qwen", "gpt-oss", "llama", "kimi", "deepseek", "gemma", "mistral")
+        def sort_key(mid):
+            ml = mid.lower()
+            for idx, kw in enumerate(priority):
+                if kw in ml:
+                    return (idx, ml)
+            return (len(priority), ml)
+        return sorted(active, key=sort_key)[:4]
+    except Exception:
+        return []
+
 docs_dict = load_all_references()
 
 def select_relevant_knowledge(user_query, max_chars=9000):
@@ -67,13 +90,11 @@ def select_relevant_knowledge(user_query, max_chars=9000):
     selected = []
     used_keys = set()
 
-    # دائماً نضيف ملف بيانات المحل إن وجد
     for k, v in docs_dict.items():
         if "shop" in k.lower() or "01_" in k.lower():
             selected.append(v)
             used_keys.add(k)
 
-    # مطابقة الكلمات المفتاحية لتقليل الحجم وتسريع Groq
     pet_keywords = ["قط", "قطة", "قطط", "كلب", "طائر", "طيور", "بادجي", "كوكتيل", "كناري", "روز", "سلحفاة", "سلحفاتي", "سلاحف", "تطعيم", "ديدان", "سام", "أطعمة"]
     disease_keywords = ["مرض", "أمراض", "علاج", "نقط", "بيضاء", "تعفن", "زعانف", "فطريات", "استسقاء", "مثانة", "تأقلم", "أمونيا", "مات", "خمول"]
     fish_keywords = ["سمك", "أسماك", "حوض", "أحواض", "جولدن", "جوبي", "فايتر", "بيتا", "مولي", "بلاتي", "أنجل", "أوسكار", "بليكو", "نيون", "تايجر", "سيكليد", "توافق", "فلتر", "سخان", "ماء", "دورة"]
@@ -96,7 +117,6 @@ def select_relevant_knowledge(user_query, max_chars=9000):
             selected.append(v)
             used_keys.add(k)
 
-    # إذا لم يطابق شيئاً محدداً، نضيف بقية الملفات ضمن الحد المسموح
     if len(selected) <= 1:
         for k, v in docs_dict.items():
             if k not in used_keys:
@@ -180,16 +200,15 @@ if prompt:
             relevant_kb = select_relevant_knowledge(prompt)
             system_prompt = build_system_prompt(relevant_kb)
 
-            # المحاولة الأولى: خوادم Groq السريعة
+            # المحاولة الأولى: الجلب التلقائي لأسرع نموذج متاح على Groq
             if groq_client:
                 groq_messages = [{"role": "system", "content": system_prompt}]
                 for item in st.session_state.messages[-5:]:
                     groq_messages.append({"role": item["role"], "content": item["content"]})
 
-                groq_models = [
-                    "llama-3.3-70b-versatile",
-                    "llama-3.1-8b-instant",
-                ]
+                groq_models = get_active_groq_models(groq_client)
+                if not groq_models:
+                    errors_log.append("[Groq]: لم يتم العثور على نماذج نصية متاحة في الحساب")
                 for current_model in groq_models:
                     try:
                         stream = groq_client.chat.completions.create(
@@ -210,17 +229,15 @@ if prompt:
                     except Exception as e:
                         errors_log.append(f"[Groq - {current_model}]: {e}")
                         continue
-            else:
-                errors_log.append("[Groq]: مفتاح GROQ_API_KEY غير موجود في Secrets")
 
-            # المحاولة الاحتياطية: خوادم Gemini
+            # المحاولة الاحتياطية: نماذج Gemini المحدثة
             if not success and gemini_client:
                 contents = []
                 for item in st.session_state.messages[-5:]:
                     role = "model" if item["role"] == "assistant" else "user"
                     contents.append(types.Content(role=role, parts=[types.Part.from_text(text=item["content"])]))
 
-                gemini_models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+                gemini_models = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
                 for current_model in gemini_models:
                     try:
                         response_stream = gemini_client.models.generate_content_stream(
