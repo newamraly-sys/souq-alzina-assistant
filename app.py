@@ -24,6 +24,19 @@ st.set_page_config(
 )
 
 st.markdown("""
+.stMarkdown ul, .stMarkdown ol {
+    padding-right: 1.2rem !important;
+    padding-left: 0 !important;
+    margin-right: 0 !important;
+    list-style-position: inside !important;
+}
+.stMarkdown li {
+    text-align: right !important;
+    direction: rtl !important;
+}
+.stMarkdown li > p {
+    display: inline !important;
+}
 <style>
 html, body, [class*="css"], .stApp, .stMarkdown, .stChatMessage, textarea, input, button, a, .stTabs {
     direction: rtl !important;
