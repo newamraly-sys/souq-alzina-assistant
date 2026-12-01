@@ -1,5 +1,9 @@
 import os
+import io
+import csv
+import re
 import base64
+from urllib.request import urlopen, Request
 from urllib.parse import quote
 import streamlit as st
 from pypdf import PdfReader
@@ -8,7 +12,7 @@ from google import genai
 from google.genai import types
 
 # === عدّل رقم واتساب المحل هنا (بكود الدولة بدون +) ===
-WHATSAPP_NUMBER = "201063512728"
+WHATSAPP_NUMBER = "201XXXXXXXXX"
 WHATSAPP_URL = f"https://wa.me/{WHATSAPP_NUMBER}?text={quote('السلام عليكم ورحمة الله وبركاته، أرغب في الاستفسار من محل سوق الزينة')}"
 
 st.set_page_config(
@@ -37,6 +41,62 @@ div[data-testid="stMetricValue"], div[data-testid="stMetricLabel"] {
 }
 </style>
 """, unsafe_allow_html=True)
+
+def parse_price(raw_val):
+    if not raw_val:
+        return 0.0
+    trans = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+    cleaned = str(raw_val).translate(trans).replace(",", "")
+    match = re.search(r"\d+(\.\d+)?", cleaned)
+    return float(match.group()) if match else 0.0
+
+def format_price(num):
+    return str(int(num)) if num == int(num) else f"{num:.2f}"
+
+@st.cache_data(ttl=120)
+def load_inventory_from_sheet(csv_url):
+    if not csv_url:
+        return []
+    try:
+        req = Request(csv_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urlopen(req, timeout=10) as resp:
+            content = resp.read().decode("utf-8-sig")
+        reader = csv.DictReader(io.StringIO(content))
+        items = []
+        for idx, row in enumerate(reader):
+            clean_row = {(k or "").strip(): (v or "").strip() for k, v in row.items()}
+            product = clean_row.get("المنتج", "")
+            if not product:
+                continue
+            category = clean_row.get("القسم", "عام") or "عام"
+            raw_price = clean_row.get("السعر", "")
+            price_num = parse_price(raw_price)
+            status = clean_row.get("التوفر", "متوفر")
+            notes = clean_row.get("ملاحظات", "")
+            is_available = not any(w in status for w in ["غير متوفر", "نفد", "نفذ", "منتهي", "لا"])
+            items.append({
+                "id": f"item_{idx}",
+                "category": category,
+                "product": product,
+                "raw_price": raw_price,
+                "price": price_num,
+                "status": status or "متوفر",
+                "available": is_available,
+                "notes": notes,
+            })
+        return items
+    except Exception:
+        return []
+
+def build_inventory_text(items, max_chars=3500):
+    if not items:
+        return "لا توجد قائمة أسعار محدثة حالياً؛ وجّه العميل للتواصل عبر زر الواتساب للسؤال عن السعر والتوفر."
+    lines = []
+    for it in items:
+        price_str = f"{format_price(it['price'])} جنيه" if it["price"] > 0 else (it["raw_price"] or "حسب الحجم")
+        note_str = f" ({it['notes']})" if it["notes"] else ""
+        lines.append(f"- [{it['category']}] {it['product']} | السعر: {price_str} | الحالة: {it['status']}{note_str}")
+    return "\n".join(lines)[:max_chars]
 
 @st.cache_resource
 def load_all_references():
@@ -98,8 +158,11 @@ def get_active_groq_models(_client, vision_only=False):
         return []
 
 docs_dict = load_all_references()
+sheet_csv_url = st.secrets.get("SHEET_CSV_URL") if "SHEET_CSV_URL" in st.secrets else os.environ.get("SHEET_CSV_URL", "")
+inventory_items = load_inventory_from_sheet(sheet_csv_url)
+inventory_text = build_inventory_text(inventory_items)
 
-def select_relevant_knowledge(user_query, max_chars=10000):
+def select_relevant_knowledge(user_query, max_chars=9000):
     q = user_query.lower()
     selected = []
     used_keys = set()
@@ -152,16 +215,18 @@ def build_system_prompt(knowledge_text):
 قواعد العمل الإلزامية:
 1. الهوية والأسلوب: خاطب العميل بلطف ووضوح باللغة العربية الفصحى المبسطة، وعرّف نفسك دائماً كمساعد «محل سوق الزينة».
 2. الاعتماد على المراجع والدقة: استند أولاً إلى قاعدة المعرفة المرفقة أدناه، ويمكنك استكمال التفاصيل العلمية الدقيقة في أسماك الزينة والحيوانات الأليفة عند الحاجة، مع ذكر الأرقام بدقة (درجة الحرارة، حجم الحوض، التوافق، ونظام التغذية).
-3. تحليل الصور: عند إرفاق صورة، حدّد نوع السمكة أو الحيوان أو المشكلة الظاهرة بدقة (مثل النقط البيضاء، تعفن الزعانف، نوع الطحالب)، واذكر أن التشخيص بالصور مبدئي، مع تقديم الإسعاف الآمن والخطوات العملية.
+3. تحليل الصور: عند إرفاق صورة، حدّد نوع السمكة أو الحيوان أو المشكلة الظاهرة بدقة، واذكر أن التشخيص بالصور مبدئي، مع تقديم الإسعاف الآمن والخطوات العملية.
 4. الأمان البيطري: في الحالات الخطيرة أو الطارئة، قدّم الإسعاف الأولي الآمن فقط ووجّه العميل فوراً لزيارة طبيب بيطري مختص، ولا تصف أبداً أدوية بشرية أو جرعات عشوائية.
-5. الأسعار والتوفر: لا تخمّن أي سعر أو توفر منتج غير مذكور في ملفات المحل؛ بل وجّه العميل بلطف للتواصل مباشرة مع إدارة «محل سوق الزينة» عبر زر الواتساب الموجود أعلى الصفحة.
+5. الأسعار والتوفر المباشر: إذا سأل العميل عن سعر أو توفر منتج، راجع أولاً «قائمة الأسعار والتوفر الحالية» أدناه وأجبه بدقة مع دعوته للطلب عبر تبويب «المتوفر اليوم وسلة واتساب». أما المنتجات غير الموجودة في القائمة فلا تخمّن سعرها، بل وجّهه بلطف للتواصل عبر زر الواتساب بالأعلى.
 6. التنظيم: اعرض الإجابة في نقاط واضحة ومباشرة وسهلة القراءة.
+
+--- قائمة الأسعار والتوفر الحالية في محل سوق الزينة ---
+{inventory_text}
 
 --- قاعدة المعرفة المعتمدة لمحل سوق الزينة ---
 {knowledge_text}
 """
 
-# قاعدة بيانات أداة فحص التوافق السريع
 FISH_DB = {
     "الجولدن فيش (Goldfish)": {"temp": (18, 22), "min_l": 80, "cat": "coldwater", "note": "سمكة مياه باردة وتنتج فضلات كثيرة؛ تحتاج حوضاً واسعاً وفلترة قوية."},
     "الجوبي (Guppy)": {"temp": (22, 27), "min_l": 30, "cat": "peaceful_longfin", "note": "مسالمة وولودة وتفضل العيش في مجموعات."},
@@ -226,7 +291,7 @@ gemini_client = genai.Client(api_key=gemini_api_key) if gemini_api_key else None
 
 st.title("🐠🐾 مساعد محل سوق الزينة الذكي")
 st.markdown(
-    '<p class="subtitle">استشارات فورية بالمحادثة والصور • حاسبة الأحواض والمعدات • فحص توافق الأسماك</p>',
+    '<p class="subtitle">استشارات بالمحادثة والصور • المتوفر اليوم والأسعار • حاسبة الأحواض • فحص التوافق</p>',
     unsafe_allow_html=True
 )
 
@@ -240,14 +305,15 @@ with top_col2:
         st.session_state.uploader_key = st.session_state.get("uploader_key", 0) + 1
         st.rerun()
 
-tab_chat, tab_calc, tab_compat = st.tabs([
-    "💬 المحادثة والتشخيص بالصور",
-    "🧮 حاسبة الحوض والمعدات",
-    "🐠 فحص توافق الأسماك"
+tab_chat, tab_shop, tab_calc, tab_compat = st.tabs([
+    "💬 المحادثة والصور",
+    "🛒 المتوفر اليوم وسلة واتساب",
+    "🧮 حاسبة الحوض",
+    "🐠 فحص التوافق"
 ])
 
 # ==========================================
-# التبويب الأول: المحادثة والتشخيص بالصور
+# التبويب 1: المحادثة والتشخيص بالصور
 # ==========================================
 with tab_chat:
     if "messages" not in st.session_state:
@@ -273,9 +339,9 @@ with tab_chat:
 
     if len(st.session_state.messages) == 0:
         examples = [
+            "ما هي الأسماك والمستلزمات المتوفرة اليوم وأسعارها؟",
             "هل يمكنني تربية سمكة الجولدن فيش مع الجوبي في نفس الحوض؟",
             "كيف أجهّز حوض سمك جديد قبل وضع الأسماك؟",
-            "ما الأطعمة السامة التي يجب إبعادها عن القطط؟",
             "الكهرباء قطعت عندي وعندي فلتر خارجي، كيف أتصرف؟"
         ]
         col1, col2 = st.columns(2)
@@ -291,7 +357,7 @@ with tab_chat:
                 st.image(msg["image_bytes"], width=240)
             st.markdown(msg["content"])
 
-    prompt = st.chat_input("اكتب سؤالك هنا (أو اكتب سؤالاً عن الصورة المرفقة)...")
+    prompt = st.chat_input("اكتب سؤالك هنا (أو اسأل عن الأسعار والصور)...")
 
     if st.session_state.selected_example:
         prompt = st.session_state.selected_example
@@ -333,7 +399,6 @@ with tab_chat:
                 relevant_kb = select_relevant_knowledge(prompt + (" صورة تشخيص مرض طحالب" if img_bytes else ""))
                 system_prompt = build_system_prompt(relevant_kb)
 
-                # المحاولة الأولى: Groq (يدعم الصور عبر نماذج Llama 4 Vision)
                 if groq_client:
                     groq_messages = [{"role": "system", "content": system_prompt}]
                     recent_msgs = st.session_state.messages[-5:]
@@ -371,7 +436,6 @@ with tab_chat:
                         except Exception:
                             continue
 
-                # المحاولة الاحتياطية: Gemini (يدعم النصوص والصور بقوة)
                 if not success and gemini_client:
                     contents = []
                     recent_msgs = st.session_state.messages[-5:]
@@ -410,7 +474,117 @@ with tab_chat:
                 st.session_state.messages.append({"role": "assistant", "content": full_text})
 
 # ==========================================
-# التبويب الثاني: حاسبة الحوض والمعدات
+# التبويب 2: المتوفر اليوم وسلة واتساب
+# ==========================================
+with tab_shop:
+    head_c1, head_c2 = st.columns([3, 1])
+    with head_c1:
+        st.subheader("🛒 المتوفر اليوم في محل سوق الزينة")
+    with head_c2:
+        if st.button("🔄 تحديث القائمة", use_container_width=True):
+            load_inventory_from_sheet.clear()
+            st.rerun()
+
+    if "cart" not in st.session_state:
+        st.session_state.cart = {}
+
+    if not sheet_csv_url:
+        st.info("لم يتم ربط رابط جدول الأسعار (`SHEET_CSV_URL`) في إعدادات `Secrets` بعد.")
+    elif not inventory_items:
+        st.warning("تعذّر قراءة المنتجات من الجدول. تأكد من صحة رابط `output=csv` وأن الصف الأول يحتوي على العناوين: القسم، المنتج، السعر، التوفر، ملاحظات.")
+    else:
+        categories = ["الكل"] + sorted(list({it["category"] for it in inventory_items}))
+        f1, f2 = st.columns([1, 2])
+        with f1:
+            selected_cat = st.selectbox("القسم:", categories)
+        with f2:
+            search_q = st.text_input("ابحث عن سمكة أو منتج:", placeholder="مثلاً: جوبي، فايتر، سخان...")
+
+        show_only_avail = st.checkbox("إظهار المتوفر فقط", value=True)
+
+        filtered = []
+        for it in inventory_items:
+            if selected_cat != "الكل" and it["category"] != selected_cat:
+                continue
+            if show_only_avail and not it["available"]:
+                continue
+            if search_q and search_q.strip().lower() not in (it["product"] + " " + it["notes"]).lower():
+                continue
+            filtered.append(it)
+
+        if not filtered:
+            st.info("لا توجد منتجات مطابقة لبحثك حالياً.")
+        else:
+            for it in filtered:
+                with st.container(border=True):
+                    c_info, c_qty = st.columns([3, 1])
+                    with c_info:
+                        badge = "🟢 متوفر" if it["available"] else "🔴 غير متوفر"
+                        price_display = f"{format_price(it['price'])} جنيه" if it["price"] > 0 else (it["raw_price"] or "تواصل للسعر")
+                        st.markdown(f"**{it['product']}** — `{price_display}` | {badge}")
+                        if it["notes"]:
+                            st.caption(f"📌 {it['notes']} ({it['category']})")
+                        else:
+                            st.caption(f"📂 {it['category']}")
+                    with c_qty:
+                        if it["available"]:
+                            current_qty = st.session_state.cart.get(it["id"], 0)
+                            new_qty = st.number_input(
+                                "الكمية",
+                                min_value=0,
+                                max_value=50,
+                                value=current_qty,
+                                step=1,
+                                key=f"qty_{it['id']}"
+                            )
+                            if new_qty > 0:
+                                st.session_state.cart[it["id"]] = new_qty
+                            elif it["id"] in st.session_state.cart:
+                                del st.session_state.cart[it["id"]]
+
+        # عرض ملخص السلة وزر واتساب
+        items_by_id = {it["id"]: it for it in inventory_items}
+        active_cart = {k: v for k, v in st.session_state.cart.items() if k in items_by_id and v > 0}
+
+        if active_cart:
+            st.divider()
+            st.subheader("🧾 سلة طلبك المبدئية")
+            total_cost = 0.0
+            order_lines = []
+            for item_id, qty in active_cart.items():
+                it = items_by_id[item_id]
+                sub = it["price"] * qty
+                total_cost += sub
+                sub_str = f" ({format_price(sub)} جنيه)" if it["price"] > 0 else ""
+                line = f"- {it['product']} × {qty}{sub_str}"
+                st.markdown(line)
+                order_lines.append(line)
+
+            if total_cost > 0:
+                st.success(f"**الإجمالي المبدئي:** {format_price(total_cost)} جنيه")
+
+            wa_order_msg = (
+                "السلام عليكم ورحمة الله وبركاته، محل سوق الزينة 🐠\n"
+                "أرغب في طلب الأصناف التالية:\n"
+                + "\n".join(order_lines)
+                + (f"\n\nالإجمالي المبدئي: {format_price(total_cost)} جنيه" if total_cost > 0 else "")
+                + "\nيرجى تأكيد التوفر وموعد الاستلام/التوصيل."
+            )
+
+            b1, b2 = st.columns([3, 1])
+            with b1:
+                st.link_button(
+                    "💬 إرسال الطلبية عبر واتساب المحل",
+                    f"https://wa.me/{WHATSAPP_NUMBER}?text={quote(wa_order_msg)}",
+                    use_container_width=True
+                )
+            with b2:
+                if st.button("🗑️ إفراغ السلة", use_container_width=True):
+                    st.session_state.cart = {}
+                    st.rerun()
+
+# ==========================================
+# التبويب 3: حاسبة الحوض والمعدات
 # ==========================================
 with tab_calc:
     st.subheader("🧮 احسب سعة حوضك والمعدات المناسبة بدقة")
@@ -431,11 +605,9 @@ with tab_calc:
     liters = round((length_cm * width_cm * height_cm) / 1000, 1)
     gallons = round(liters * 0.264, 1)
 
-    # حساب السخان القياسي
     standard_heaters = [25, 50, 75, 100, 150, 200, 300]
     heater_watt = next((w for w in standard_heaters if w >= liters), int(round(liters / 50) * 50))
 
-    # حساب قوة الفلتر
     if "جولدن" in tank_type:
         filter_min, filter_max = int(liters * 6), int(liters * 8)
         filter_tip = "يُفضّل فلتر خارجي (كانستر) أو فلتر قوي بميديا بيولوجية كبيرة."
@@ -468,7 +640,7 @@ with tab_calc:
     )
 
 # ==========================================
-# التبويب الثالث: أداة فحص توافق الأسماك
+# التبويب 4: أداة فحص توافق الأسماك
 # ==========================================
 with tab_compat:
     st.subheader("🐠 اختبر توافق الأسماك قبل الشراء")
