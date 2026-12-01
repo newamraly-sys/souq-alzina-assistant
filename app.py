@@ -11,7 +11,6 @@ st.set_page_config(
     layout="centered"
 )
 
-# ضبط اتجاه الواجهة بالكامل من اليمين إلى اليسار (RTL)
 st.markdown("""
 <style>
 html, body, [class*="css"], .stApp, .stMarkdown, .stChatMessage, textarea, input, button {
@@ -95,7 +94,6 @@ if "messages" not in st.session_state:
 if "selected_example" not in st.session_state:
     st.session_state.selected_example = None
 
-# عرض أمثلة سريعة قبل بدء المحادثة
 if len(st.session_state.messages) == 0:
     examples = [
         "هل يمكنني تربية سمكة الجولدن فيش مع الجوبي في نفس الحوض؟",
@@ -110,7 +108,6 @@ if len(st.session_state.messages) == 0:
                 st.session_state.selected_example = ex
                 st.rerun()
 
-# عرض سجل المحادثة
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
@@ -138,12 +135,12 @@ if prompt:
                 contents.append(types.Content(role=role, parts=[types.Part.from_text(text=item["content"])]))
 
             models_to_try = [
-                "gemini-3.8-flash",
-                "gemini-3.8-flash-lite",
+                "gemini-2.5-flash",
                 "gemini-2.5-flash-lite",
                 "gemini-3.8-flash",
             ]
             full_text = ""
+            last_error = ""
             success = False
 
             for i, current_model in enumerate(models_to_try):
@@ -165,17 +162,14 @@ if prompt:
                     success = True
                     break
                 except Exception as e:
-                    err_msg = str(e)
-                    if "404" in err_msg or "NOT_FOUND" in err_msg:
+                    last_error = f"[{current_model}]: {e}"
+                    if i < len(models_to_try) - 1:
+                        message_placeholder.markdown("⏳ جاري تجربة خادم بديل...")
+                        time.sleep(2)
                         continue
-                    if ("503" in err_msg or "UNAVAILABLE" in err_msg or "429" in err_msg) and i < len(models_to_try) - 1:
-                        message_placeholder.markdown("⏳ الخادم مزدحم لحظياً، جاري التحويل لخادم بديل...")
-                        time.sleep(3)
-                        continue
-                    break
 
             if not success:
-                full_text = "عذراً، يوجد ضغط مرتفع حالياً على الخادم. يرجى إعادة إرسال سؤالك بعد نصف دقيقة."
+                full_text = f"عذراً، تعذّر الاتصال بالخادم حالياً.\n\n**التفاصيل التقنية:** `{last_error}`"
                 message_placeholder.markdown(full_text)
 
             st.session_state.messages.append({"role": "assistant", "content": full_text})
