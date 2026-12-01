@@ -24,13 +24,24 @@ st.set_page_config(
 )
 
 st.markdown("""
+st.markdown("""
 <style>
 html, body, [class*="css"], .stApp, .stMarkdown, .stChatMessage, textarea, input, button, a, .stTabs {
     direction: rtl !important;
     text-align: right !important;
 }
-h1, .subtitle {
+.block-container {
+    padding-top: 3.5rem !important;
+}
+h1 {
     text-align: center !important;
+    font-size: 2rem !important;
+    padding-top: 0.5rem !important;
+    margin-bottom: 0.25rem !important;
+}
+.subtitle {
+    text-align: center !important;
+    margin-bottom: 1rem !important;
 }
 .stButton > button, .stLinkButton > a {
     width: 100%;
