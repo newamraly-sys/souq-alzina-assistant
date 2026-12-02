@@ -4,6 +4,7 @@ import csv
 import re
 import json
 import base64
+import threading
 from datetime import datetime, timezone, timedelta
 from urllib.request import urlopen, Request
 from urllib.parse import quote
@@ -14,12 +15,20 @@ from google import genai
 from google.genai import types
 
 # === عدّل رقم واتساب المحل هنا (بكود الدولة بدون +) ===
-WHATSAPP_NUMBER = "201XXXXXXXXX"
+WHATSAPP_NUMBER = "201063512728"
 WHATSAPP_URL = f"https://wa.me/{WHATSAPP_NUMBER}?text={quote('السلام عليكم ورحمة الله وبركاته، أرغب في الاستفسار من محل سوق الزينة')}"
+
+def find_logo_path():
+    for fname in ("logo.png", "logo.jpg", "logo.jpeg", "203234.jpg"):
+        if os.path.isfile(fname):
+            return fname
+    return None
+
+LOGO_PATH = find_logo_path()
 
 st.set_page_config(
     page_title="مساعد محل سوق الزينة الذكي",
-    page_icon="🐠",
+    page_icon=LOGO_PATH if LOGO_PATH else "🐠",
     layout="centered"
 )
 
@@ -30,16 +39,37 @@ html, body, [class*="css"], .stApp, .stMarkdown, .stChatMessage, textarea, input
     text-align: right !important;
 }
 .block-container {
-    padding-top: 3.5rem !important;
+    padding-top: 2.5rem !important;
 }
-h1 {
+.brand-header {
     text-align: center !important;
-    font-size: 2rem !important;
-    padding-top: 0.5rem !important;
-    margin-bottom: 0.25rem !important;
+    margin-bottom: 0.8rem !important;
+}
+.brand-logo {
+    max-width: 155px;
+    height: auto;
+    display: block;
+    margin: 0 auto 0.4rem auto;
+    mix-blend-mode: multiply;
+}
+.brand-title {
+    text-align: center !important;
+    color: #0D2B4E !important;
+    font-size: 1.85rem !important;
+    font-weight: 800 !important;
+    margin: 0.2rem 0 !important;
+}
+.brand-divider {
+    width: 90px;
+    height: 3px;
+    background: linear-gradient(90deg, #0D2B4E, #C59B27, #0D2B4E);
+    margin: 0.5rem auto 0.6rem auto;
+    border-radius: 3px;
 }
 .subtitle {
     text-align: center !important;
+    color: #475569 !important;
+    font-size: 0.95rem !important;
     margin-bottom: 1rem !important;
 }
 .stButton > button, .stLinkButton > a {
@@ -47,6 +77,10 @@ h1 {
     text-align: center !important;
     justify-content: center !important;
     border-radius: 10px !important;
+    border: 1px solid #CBD5E1 !important;
+}
+.stButton > button:hover, .stLinkButton > a:hover {
+    border-color: #C59B27 !important;
 }
 div[data-testid="stMetricValue"], div[data-testid="stMetricLabel"] {
     text-align: right !important;
@@ -103,6 +137,48 @@ def format_price(num):
 def is_offer_category(cat_name):
     return any(w in cat_name for w in ["عروض", "عرض", "باقات", "توفير"])
 
+def classify_question(q_text):
+    q = q_text.lower()
+    categories = [
+        ("الأسعار والعروض", ["سعر", "أسعار", "بكام", "بكم", "عرض", "عروض", "متوفر", "توصيل", "شراء", "موجود"]),
+        ("أمراض وعلاج", ["مرض", "أمراض", "علاج", "نقط", "تعفن", "فطريات", "استسقاء", "مثانة", "مات", "خمول", "تعبان", "صورة", "تشخيص"]),
+        ("توافق الأسماك", ["توافق", "ينفع", "مع بعض", "في نفس الحوض", "يأكل", "يضرب", "شراسة"]),
+        ("تأسيس وفلترة ومياه", ["فلتر", "ميديا", "نيتروجين", "أمونيا", "كلور", "تغيير", "سخان", "حوض جديد", "تأسيس", "كهرباء", "انقطاع"]),
+        ("نباتات وطحالب", ["نبات", "مزروع", "طحالب", "طحلب", "إضاءة", "سماد", "تربة", "عكر", "أخضر"]),
+        ("تغذية وتفريخ", ["أكل", "طعام", "تغذية", "تفريخ", "تزاوج", "بيض", "ولادة", "حامل", "زريعة"]),
+        ("جمبري وقواقع", ["جمبري", "روبيان", "شريمب", "قواقع", "حلزون"]),
+        ("مياه مالحة", ["مالح", "بحري", "شعاب", "مرجان", "نيمو", "ملوحة", "سكيمر"]),
+        ("قطط وطيور وسلاحف", ["قط", "قطة", "كلب", "طائر", "طيور", "بادجي", "كوكتيل", "كناري", "سلحفاة", "سلاحف", "تطعيم"]),
+    ]
+    for cat_name, keywords in categories:
+        if any(w in q for w in keywords):
+            return cat_name
+    return "استفسار عام"
+
+def log_question_to_sheet(webhook_url, question_text, has_image=False):
+    if not webhook_url or not question_text:
+        return
+    category = classify_question(question_text)
+    def _send():
+        try:
+            payload = json.dumps({
+                "type": "question",
+                "category": category,
+                "question": question_text[:500],
+                "has_image": bool(has_image)
+            }).encode("utf-8")
+            req = Request(
+                webhook_url,
+                data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
+                method="POST"
+            )
+            with urlopen(req, timeout=6) as _:
+                pass
+        except Exception:
+            pass
+    threading.Thread(target=_send, daemon=True).start()
+
 @st.cache_resource
 def get_live_order_boost():
     return {}
@@ -143,7 +219,6 @@ def load_inventory_from_sheet(csv_url):
             if not product:
                 continue
             exp_date = parse_expiry_date(clean_row.get("تاريخ الانتهاء", ""))
-            # إخفاء العروض أو الأصناف المنتهية الصلاحية تلقائياً
             if exp_date and exp_date < today:
                 continue
 
@@ -247,7 +322,6 @@ order_webhook_url = st.secrets.get("ORDER_WEBHOOK_URL") if "ORDER_WEBHOOK_URL" i
 
 inventory_items = load_inventory_from_sheet(sheet_csv_url)
 inventory_text = build_inventory_text(inventory_items)
-
 
 def select_relevant_knowledge(user_query, max_chars=9000):
     q = user_query.lower()
@@ -376,11 +450,25 @@ gemini_api_key = st.secrets.get("GEMINI_API_KEY") if "GEMINI_API_KEY" in st.secr
 groq_client = Groq(api_key=groq_api_key) if groq_api_key else None
 gemini_client = genai.Client(api_key=gemini_api_key) if gemini_api_key else None
 
-st.title("🐠🐾 مساعد محل سوق الزينة الذكي")
-st.markdown(
-    '<p class="subtitle">استشارات بالمحادثة والصور • العروض والمتوفر اليوم • حاسبة الأحواض • فحص التوافق</p>',
-    unsafe_allow_html=True
-)
+# === ترويسة الهوية البصرية والشعار ===
+logo_html = ""
+if LOGO_PATH:
+    try:
+        with open(LOGO_PATH, "rb") as lf:
+            b64_logo = base64.b64encode(lf.read()).decode("utf-8")
+        logo_mime = "image/png" if LOGO_PATH.lower().endswith(".png") else "image/jpeg"
+        logo_html = f'<img src="data:{logo_mime};base64,{b64_logo}" class="brand-logo" alt="شعار سوق الزينة" />'
+    except Exception:
+        logo_html = ""
+
+st.markdown(f"""
+<div class="brand-header">
+    {logo_html}
+    <h1 class="brand-title">مساعد محل سوق الزينة الذكي</h1>
+    <div class="brand-divider"></div>
+    <p class="subtitle">استشارات بالمحادثة والصور • العروض والمتوفر اليوم • حاسبة الأحواض • فحص التوافق</p>
+</div>
+""", unsafe_allow_html=True)
 
 top_col1, top_col2 = st.columns(2)
 with top_col1:
@@ -399,6 +487,9 @@ tab_chat, tab_shop, tab_calc, tab_compat = st.tabs([
     "🐠 فحص التوافق"
 ])
 
+# ==========================================
+# التبويب 1: المحادثة والتشخيص بالصور
+# ==========================================
 with tab_chat:
     if "messages" not in st.session_state:
         st.session_state.messages = []
@@ -457,6 +548,9 @@ with tab_chat:
             img_bytes = uploaded_file.getvalue()
             img_mime = uploaded_file.type or "image/jpeg"
             st.session_state.uploader_key += 1
+
+        # تسجيل سؤال العميل وتصنيفه تلقائياً في الخلفية
+        log_question_to_sheet(order_webhook_url, prompt, has_image=bool(img_bytes))
 
         st.session_state.messages.append({
             "role": "user",
@@ -557,6 +651,9 @@ with tab_chat:
 
                 st.session_state.messages.append({"role": "assistant", "content": full_text})
 
+# ==========================================
+# التبويب 2: العروض + الأكثر طلباً تلقائياً + الأقسام + سلة واتساب
+# ==========================================
 with tab_shop:
     head_c1, head_c2 = st.columns([3, 1])
     with head_c1:
@@ -737,6 +834,9 @@ with tab_shop:
                     st.session_state.confirmed_signature = None
                     st.rerun()
 
+# ==========================================
+# التبويب 3: حاسبة الحوض والمعدات
+# ==========================================
 with tab_calc:
     st.subheader("🧮 احسب سعة حوضك والمعدات المناسبة بدقة")
     c1, c2, c3 = st.columns(3)
@@ -790,6 +890,9 @@ with tab_calc:
         use_container_width=True
     )
 
+# ==========================================
+# التبويب 4: أداة فحص توافق الأسماك
+# ==========================================
 with tab_compat:
     st.subheader("🐠 اختبر توافق الأسماك قبل الشراء")
     selected_fish = st.multiselect(
