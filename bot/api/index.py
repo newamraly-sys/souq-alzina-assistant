@@ -302,21 +302,19 @@ def send_whatsapp_text(to_number, text):
     except Exception as e:
         print("WhatsApp send error:", e)
 
-@app.route("/", methods=["GET"])
-def home():
-    return "Al-Hamd Souq Alzina WhatsApp Bot is running on Vercel.", 200
+@app.route("/", defaults={"path": ""}, methods=["GET", "POST"])
+@app.route("/<path:path>", methods=["GET", "POST"])
+def catch_all(path):
+    if request.method == "GET":
+        if request.args.get("hub.mode"):
+            mode = request.args.get("hub.mode")
+            token = request.args.get("hub.verify_token")
+            challenge = request.args.get("hub.challenge")
+            if mode == "subscribe" and token == VERIFY_TOKEN:
+                return challenge, 200
+            return "Forbidden", 403
+        return "Al-Hamd Souq Alzina WhatsApp Bot is running on Vercel.", 200
 
-@app.route("/webhook", methods=["GET"])
-def verify_webhook():
-    mode = request.args.get("hub.mode")
-    token = request.args.get("hub.verify_token")
-    challenge = request.args.get("hub.challenge")
-    if mode == "subscribe" and token == VERIFY_TOKEN:
-        return challenge, 200
-    return "Forbidden", 403
-
-@app.route("/webhook", methods=["POST"])
-def receive_webhook():
     data = request.get_json(silent=True) or {}
     try:
         for entry in data.get("entry", []):
