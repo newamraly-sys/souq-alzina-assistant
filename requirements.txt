@@ -2,3 +2,5 @@ streamlit
 google-genai
 pypdf
 groq
+flask
+gunicorn
