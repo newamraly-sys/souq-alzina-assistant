@@ -297,10 +297,16 @@ def send_whatsapp_text(to_number, text):
         method="POST"
     )
     try:
-        with urlopen(req, timeout=10) as _:
-            pass
+        with urlopen(req, timeout=10) as resp:
+            print("WA_SEND_OK:", resp.read().decode("utf-8", errors="ignore"), flush=True)
     except Exception as e:
-        print("WhatsApp send error:", e)
+        err_body = ""
+        if hasattr(e, "read"):
+            try:
+                err_body = e.read().decode("utf-8", errors="ignore")
+            except Exception:
+                pass
+        print("WA_SEND_ERROR:", e, err_body, flush=True)
 
 @app.route("/", defaults={"path": ""}, methods=["GET", "POST"])
 @app.route("/<path:path>", methods=["GET", "POST"])
@@ -316,6 +322,7 @@ def catch_all(path):
         return "Al-Hamd Souq Alzina WhatsApp Bot is running on Vercel.", 200
 
     data = request.get_json(silent=True) or {}
+    print("INCOMING_WEBHOOK:", json.dumps(data, ensure_ascii=False)[:800], flush=True)
     try:
         for entry in data.get("entry", []):
             for change in entry.get("changes", []):
@@ -330,6 +337,7 @@ def catch_all(path):
 
                     sender = msg.get("from")
                     msg_type = msg.get("type")
+                    print("PROCESSING_MSG:", sender, msg_type, flush=True)
                     if msg_type == "text":
                         text = msg.get("text", {}).get("body", "").strip()
                         if text:
@@ -346,5 +354,5 @@ def catch_all(path):
                             send_whatsapp_text(sender, reply)
                             log_question_to_sheet(caption, has_image=bool(img_bytes))
     except Exception as e:
-        print("Webhook error:", e)
+        print("WEBHOOK_ERROR:", repr(e), flush=True)
     return jsonify({"status": "ok"}), 200
