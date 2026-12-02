@@ -231,13 +231,36 @@ def download_whatsapp_image(media_id):
     except Exception:
         return None, None
 
+WORKING_GROQ_MODEL = None
+
+def get_active_groq_models(img_bytes=False):
+    global WORKING_GROQ_MODEL
+    if not img_bytes and WORKING_GROQ_MODEL:
+        return [WORKING_GROQ_MODEL]
+    try:
+        all_models = [m.id for m in groq_client.models.list().data]
+        skip = ("whisper", "tts", "guard", "embed", "playai", "orpheus")
+        chat_models = [m for m in all_models if not any(s in m.lower() for s in skip)]
+        if img_bytes:
+            vision = [m for m in chat_models if any(k in m.lower() for k in ("vision", "llama-4", "scout", "maverick"))]
+            return (vision + [m for m in chat_models if m not in vision])[:4]
+        preferred = [m for m in chat_models if any(k in m.lower() for k in ("llama", "qwen", "gpt", "kimi"))]
+        ordered = preferred + [m for m in chat_models if m not in preferred]
+        return ordered[:5]
+    except Exception as e:
+        print("GROQ_LIST_ERROR:", repr(e), flush=True)
+        return ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+
 def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
-    kb = select_relevant_knowledge(prompt + (" صورة تشخيص مرض طحالب" if img_bytes else ""))
+    global WORKING_GROQ_MODEL
+    kb = select_relevant_knowledge(
+        prompt + (" صورة تشخيص مرض طحالب" if img_bytes else ""),
+        max_chars=4000
+    )
     sys_prompt = build_system_prompt(kb)
 
     if groq_client:
-        models = ["meta-llama/llama-4-scout-17b-16e-instruct"] if img_bytes else ["llama-3.3-70b-versatile", "meta-llama/llama-4-scout-17b-16e-instruct"]
-        for m in models:
+        for m in get_active_groq_models(bool(img_bytes)):
             try:
                 if img_bytes:
                     b64 = base64.b64encode(img_bytes).decode("utf-8")
@@ -257,12 +280,16 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
                     max_tokens=900
                 )
                 if resp.choices and resp.choices[0].message.content:
+                    if not img_bytes:
+                        WORKING_GROQ_MODEL = m
+                    print("GROQ_OK:", m, flush=True)
                     return resp.choices[0].message.content.strip()
-            except Exception:
+            except Exception as e:
+                print(f"GROQ_ERROR ({m}):", repr(e), flush=True)
                 continue
 
     if gemini_client:
-        for m in ("gemini-2.5-flash", "gemini-2.5-flash-lite"):
+        for m in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
             try:
                 parts = [types.Part.from_text(text=prompt)]
                 if img_bytes:
@@ -273,8 +300,10 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
                     config=types.GenerateContentConfig(system_instruction=sys_prompt, temperature=0.3)
                 )
                 if resp.text:
+                    print("GEMINI_OK:", m, flush=True)
                     return resp.text.strip()
-            except Exception:
+            except Exception as e:
+                print(f"GEMINI_ERROR ({m}):", repr(e), flush=True)
                 continue
 
     return f"أهلاً بك في محل سوق الزينة 🐠\nيوجد ضغط مؤقت الآن، يمكنك التواصل مباشرة مع الإدارة هنا:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}"
