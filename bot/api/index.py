@@ -27,7 +27,7 @@ ADMIN_PHONE = os.environ.get("ADMIN_PHONE", "201063512728")
 
 PROCESSED_IDS = set()
 INVENTORY_CACHE = {"ts": 0, "text": "", "items_list": []}
-PENDING_INVOICES = {}  # حفظ الفواتير المعلقة بانتظار تأكيد المدير
+PENDING_INVOICES = {}
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
 # ==========================================
@@ -110,29 +110,43 @@ def get_inventory_text():
         return INVENTORY_CACHE["text"] or "تعذر جلب المخزون."
 
 # ==========================================
-# قراءة الفواتير بالذكاء الاصطناعي (Gemini Vision)
+# قراءة الفواتير بالذكاء الاصطناعي مع قاعدة الوزن
 # ==========================================
 def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
-    """قراءة صورة الفاتورة مع التعريب التجاري المتقن وتحديد ماهية كل صنف"""
     inventory_items = ", ".join(INVENTORY_CACHE.get("items_list", [])[:40])
     b64 = base64.b64encode(img_bytes).decode("utf-8")
     
     prompt = f"""أنت خبير فواتير ومحاسب مخازن لمحل «سوق الزينة» المتخصص في أسماك الزينة والحيوانات الأليفة.
 افحص صورة الفاتورة المرفقة واستخرج بياناتها بدقة بصيغة JSON فقط:
-1. type: حدد هل هي "purchase" (فاتورة شراء من مورد/شركة) أم "sale" (فاتورة بيع).
+1. type: حدد هل هي "purchase" (شراء من مورد) أم "sale" (بيع).
 2. invoice_number: رقم الفاتورة المطبوع.
 3. date: تاريخ الفاتورة بصيغة YYYY/MM/DD.
 4. party: اسم الشركة أو المورد (مثل: مكتب علاء عمرو شبين الكوم).
 5. items: مصفوفة ببنود الفاتورة، كل بند يحتوي على:
-   - raw_name: اسم الصنف الحرفي المطبوع في الفاتورة بالإنجليزية أو العربية (مثل: CEZAR DOG 15kg).
-   - name: الاسم التجاري العربي الواضح المحدد لماهية الصنف لمخزن المحل؛ عرّب الاختصارات الأجنبية واذكر نوعه (مثال: "دراي كلاب سيزار 15 كجم"، "طعام جراء دودزي جونيور 10 كجم"، "معلبات قطط دودزي كنز"). إذا كان الصنف يطابق صنفاً مسجلاً في المحل [{inventory_items}] استخدم نفس الاسم المسجل.
+   - raw_name: اسم الصنف الحرفي المطبوع في الفاتورة.
+   - name: الاسم التجاري العربي الواضح المحدد لماهية الصنف.
    - category: تصنيف الصنف من بين: ("طعام", "مستلزمات قطط وكلاب", "معدات أحواض", "أسماك زينة").
-   - qty: الكمية كرقم.
-   - price: سعر الوحدة كرقم.
+   - unit: وحدة القياس ("كجم" أو "قطعة" أو "علبة").
+   - qty: الكمية كرقم (انتبه لقاعدة الشكائر الكبيرة أدناه).
+   - price: سعر تكلفة الوحدة كرقم (مقرب لأقرب قرشين).
    - total: إجمالي البند (qty * price).
+
+⭐ قاعدة هامة جداً للعبوات والشكائر الكبيرة (10 كجم فأكثر):
+- الشكائر والعبوات التي تباع فرط وتجزئة بالكيلو والنصف كيلو (مثل شكائر الدراي فود ورمل القطط والأعلاف التي تزن 10 كجم أو 15 كجم أو 20 كجم أو أكثر):
+  * يتم تحويل الكمية إلى عدد الكيلوجرامات:
+    qty = (عدد الشكائر × وزن الشكارة بالكيلو). مثال: شكارة واحدة 15 كجم -> qty = 15.
+  * سعر الوحدة يكون سعر الكيلو جرام الواحد:
+    price = (إجمالي ثمن الشكارة / عدد الكيلوجرامات). مثال: 520 / 15 = 34.67 ج.
+  * total = يظل مطابقاً تماماً لإجمالي الفاتورة المطبوع (520).
+  * name = يوضح أنه بالكيلو مع ذكر حجم الشكارة، مثال: "دراي كلاب سيزار (بالكيلو - شكارة 15 كجم)".
+  * unit = "كجم".
+
+- باقي الأصناف (المعلبات والكنز، الأكياس الصغيرة، المستلزمات، الفلاتر):
+  * تبقى بوحدتها المعتادة (قطعة / علبة) بالكمية وسعر الوحدة المطبوعين بالفاتورة.
+
 6. printed_total: الإجمالي النهائي المطبوع أسفل الفاتورة.
 
-أرجع JSON فقط دون أي شروحات."""
+أرجع كود JSON صالح فقط دون أي شروحات خارج الكود."""
 
     payload = json.dumps({
         "contents": [{
@@ -163,7 +177,6 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
     return None
 
 def save_invoice_to_apps_script(invoice_data, img_bytes):
-    """إرسال الفاتورة والصورة لسكريبت Apps Script لحفظها في الشيت ومجلد Drive"""
     if not ORDER_WEBHOOK_URL:
         return False, "رابط ORDER_WEBHOOK_URL غير مضبوط في Vercel"
     try:
@@ -369,30 +382,28 @@ def catch_all(path):
                         caption = img_obj.get("caption", "").strip()
                         img_bytes, img_mime = download_whatsapp_image(media_id) if media_id else (None, None)
 
-                        # إذا كان المرسل هو المدير وتظهر علامات فاتورة (أو أي صورة يرسلها المدير)
                         if is_admin and img_bytes:
-                            send_whatsapp_text(sender, "⏳ جاري قراءة بيانات الفاتورة ومطابقتها حسابياً...")
+                            send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة ومطابقتها حسابياً مع تحويل العبوات الكبيرة لوحدات الكيلو...")
                             inv_data = parse_invoice_image(img_bytes, img_mime)
 
                             if inv_data and inv_data.get("items"):
-                                # التحقق الحسابي
                                 items = inv_data.get("items", [])
                                 calc_total = sum(float(it.get("qty", 1)) * float(it.get("price", 0)) for it in items)
                                 printed_total = float(inv_data.get("printed_total") or calc_total)
                                 is_match = abs(calc_total - printed_total) < 1.0
 
-                                # تجهيز الملخص
                                 inv_type_ar = "فاتورة شراء (مورد)" if inv_data.get("type") == "purchase" else "فاتورة بيع (عميل)"
                                 summary = f"📋 **تقرير فحص {inv_type_ar}:**\n"
                                 summary += f"🔹 الجهة: {inv_data.get('party', 'غير محدد')}\n"
                                 summary += f"🔹 التاريخ: {inv_data.get('date', '')} | الرقم: {inv_data.get('invoice_number', 'بدون')}\n"
                                 summary += "────────────────\n"
-                                summary += "**الأصناف المقروءة:**\n"
+                                summary += "**الأصناف المحسوبة للمخزن:**\n"
                                 for idx, it in enumerate(items, 1):
                                     q = it.get('qty', 1)
                                     p = it.get('price', 0)
                                     t = it.get('total', q * p)
-                                    summary += f"{idx}. {it.get('name')} | كمية: {q} | سعر: {p} ج | إجمالي: {t} ج\n"
+                                    u = it.get('unit', 'وحدة')
+                                    summary += f"{idx}. {it.get('name')} | كمية: {q} {u} | سعر {u}: {p:.2f} ج | إجمالي: {t:.2f} ج\n"
                                 summary += "────────────────\n"
                                 summary += f"💰 الإجمالي المحسوب: {calc_total:.2f} ج\n"
                                 summary += f"🧾 الإجمالي المطبوع: {printed_total:.2f} ج " + ("(مطابق ✅)" if is_match else "⚠️ (يوجد فرق)") + "\n\n"
@@ -406,10 +417,9 @@ def catch_all(path):
                                 send_whatsapp_text(sender, summary)
                                 continue
                             else:
-                                send_whatsapp_text(sender, "تعذر التعرف على بنود الفاتورة بوضوح. يرجى تصوير الفاتورة بوضوح وإعادة المحاولة.")
+                                send_whatsapp_text(sender, "تعذر قراءة بيانات الفاتورة بوضوح. يرجى تصويرها من زاوية مستقيمة وإعادة المحاولة.")
                                 continue
 
-                        # إذا كان المرسل عميلاً عادياً (فحص صورة سمكة أو نبات)
                         if img_bytes:
                             reply = generate_ai_reply(caption or "افحص هذه الصورة واشرح المشكلة والنصيحة المناسبة", img_bytes, img_mime)
                             send_whatsapp_text(sender, reply)
@@ -421,10 +431,9 @@ def catch_all(path):
                     elif msg_type == "text":
                         text = msg.get("text", {}).get("body", "").strip()
 
-                        # تأكيد أو إلغاء حفظ الفاتورة من المدير
                         if is_admin and text in ["تأكيد", "تاكيد", "حفظ", "موافق"]:
                             pending = PENDING_INVOICES.get(sender)
-                            if pending and (time.time() - pending["ts"] < 600):  # مهلة 10 دقائق
+                            if pending and (time.time() - pending["ts"] < 600):
                                 send_whatsapp_text(sender, "⏳ جاري حفظ الفاتورة في الشيت وأرشفة الصورة في Drive...")
                                 ok, result = save_invoice_to_apps_script(pending["data"], pending["img_bytes"])
                                 if ok:
@@ -434,7 +443,7 @@ def catch_all(path):
                                 PENDING_INVOICES.pop(sender, None)
                                 continue
                             else:
-                                send_whatsapp_text(sender, "لا توجد فاتورة معلقة بانتظار التأكيد (أو انتهت مهلة التأكيد).")
+                                send_whatsapp_text(sender, "لا توجد فاتورة معلقة بانتظار التأكيد.")
                                 continue
 
                         if is_admin and text in ["إلغاء", "الغاء", "تراجع"]:
@@ -443,7 +452,6 @@ def catch_all(path):
                                 send_whatsapp_text(sender, "تم إلغاء حفظ الفاتورة.")
                                 continue
 
-                        # رد الذكاء الاصطناعي الاعتيادي
                         raw_reply = generate_ai_reply(text)
                         image_tags = re.findall(r'\[IMAGE:\s*([^\s\]]+)\]', raw_reply)
                         clean_reply = re.sub(r'\[IMAGE:\s*[^\s\]]+\]', '', raw_reply).strip()
