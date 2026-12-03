@@ -23,9 +23,11 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 SHEET_CSV_URL = os.environ.get("SHEET_CSV_URL", "")
 ORDER_WEBHOOK_URL = os.environ.get("ORDER_WEBHOOK_URL", "")
 MAIN_SHOP_WHATSAPP = os.environ.get("MAIN_SHOP_WHATSAPP", "201063512728")
+ADMIN_PHONE = os.environ.get("ADMIN_PHONE", "201063512728")
 
 PROCESSED_IDS = set()
-INVENTORY_CACHE = {"ts": 0, "text": "", "items_count": 0}
+INVENTORY_CACHE = {"ts": 0, "text": "", "items_list": []}
+PENDING_INVOICES = {}  # حفظ الفواتير المعلقة بانتظار تأكيد المدير
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
 # ==========================================
@@ -64,19 +66,20 @@ def get_inventory_text():
     if now - INVENTORY_CACHE["ts"] < 60 and INVENTORY_CACHE["text"]:
         return INVENTORY_CACHE["text"]
     if not SHEET_CSV_URL:
-        return "قائمة المخزون غير متوفرة (SHEET_CSV_URL غير مضبوط)."
+        return "قائمة المخزون غير متوفرة."
     try:
         req = Request(SHEET_CSV_URL, headers={"User-Agent": "Mozilla/5.0"})
         with urlopen(req, timeout=8) as resp:
             content = resp.read().decode("utf-8-sig", errors="ignore")
         reader = csv.DictReader(io.StringIO(content))
         lines = []
+        prod_names = []
         for row in reader:
             clean = {(k or "").strip(): (v or "").strip() for k, v in row.items()}
             product = clean.get("المنتج", "")
             if not product:
                 continue
-            
+            prod_names.append(product)
             section = clean.get("القسم", "عام")
             price = clean.get("السعر", "تواصل للسعر")
             status = clean.get("التوفر", "متوفر")
@@ -97,137 +100,96 @@ def get_inventory_text():
                 line += f" | رابط_الصورة: {img_url}"
             lines.append(line)
 
-        text = "\n".join(lines)[:4500] or "لا توجد منتجات مسجلة في الشيت."
+        text = "\n".join(lines)[:4500] or "لا توجد منتجات مسجلة."
         INVENTORY_CACHE["ts"] = now
         INVENTORY_CACHE["text"] = text
-        INVENTORY_CACHE["items_count"] = len(lines)
+        INVENTORY_CACHE["items_list"] = prod_names
         return text
     except Exception as e:
-        print("INVENTORY_FETCH_ERROR:", repr(e), flush=True)
-        return f"خطأ في قراءة الشيت: {e}"
+        print("INVENTORY_ERROR:", repr(e), flush=True)
+        return INVENTORY_CACHE["text"] or "تعذر جلب المخزون."
 
 # ==========================================
-# استدعاء نماذج الذكاء الاصطناعي مع إظهار التشخيص
+# قراءة الفواتير بالذكاء الاصطناعي (Gemini Vision)
 # ==========================================
-def call_gemini_direct(prompt, sys_prompt, img_bytes=None, img_mime=None):
-    if not GEMINI_API_KEY:
-        return None, "GEMINI_API_KEY فارغ في Vercel"
-    models = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.0-flash"]
+def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
+    """قراءة صورة الفاتورة واستخراج البنود والمطابقة الحسابية بدقة"""
+    inventory_items = ", ".join(INVENTORY_CACHE.get("items_list", [])[:30])
+    b64 = base64.b64encode(img_bytes).decode("utf-8")
     
-    parts = []
-    if img_bytes:
-        b64 = base64.b64encode(img_bytes).decode("utf-8")
-        parts.append({"inlineData": {"mimeType": img_mime or "image/jpeg", "data": b64}})
-    parts.append({"text": f"{sys_prompt}\n\nرسالة العميل: {prompt}"})
+    prompt = f"""أنت محاسب ومدقق فواتير محترف لمحل «سوق الزينة».
+افحص صورة الفاتورة المرفقة واستخرج بياناتها بدقة بصيغة JSON فقط:
+1. type: حدد هل هي "purchase" (شراء/مشتريات/فاتورة مورد) أم "sale" (بيع/إيصال بيع). إذا كانت من شركة أو مورد فهي purchase.
+2. invoice_number: رقم الفاتورة أو الإيصال (إن وجد أو اكتب "")
+3. date: تاريخ الفاتورة بصيغة YYYY/MM/DD
+4. party: اسم المورد أو اسم العميل
+5. items: مصفوفة بالبنود، كل بند كائن يحتوي على:
+   - name: اسم الصنف (طابقه مع أقرب صنف من أصناف المحل الرسمية إذا كان مطابقاً: [{inventory_items}])
+   - qty: الكمية كرقم صحيح أو عشري
+   - price: سعر الوحدة كرقم
+   - total: إجمالي البند (qty * price)
+6. printed_total: الإجمالي الكلي المكتوب أسفل الفاتورة (رقم)
+
+أرجع فقط كود JSON صالح بدون أي شروحات خارج الكود."""
 
     payload = json.dumps({
-        "contents": [{"parts": parts}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 800}
+        "contents": [{
+            "parts": [
+                {"text": prompt},
+                {"inlineData": {"mimeType": img_mime, "data": b64}}
+            ]
+        }],
+        "generationConfig": {
+            "temperature": 0.1,
+            "responseMimeType": "application/json"
+        }
     }).encode("utf-8")
 
-    last_err = ""
+    models = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.0-flash"]
     for model in models:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
-            req = Request(url, data=payload, headers={
-                "Content-Type": "application/json",
-                "User-Agent": "Mozilla/5.0"
-            })
-            with urlopen(req, timeout=9) as resp:
+            req = Request(url, data=payload, headers={"Content-Type": "application/json"})
+            with urlopen(req, timeout=14) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                res_parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                text = "".join([p.get("text", "") for p in res_parts if not p.get("thought")]).strip()
-                if text:
-                    return text, None
-        except HTTPError as e:
-            err_body = e.read().decode("utf-8", errors="ignore")[:150]
-            last_err = f"Gemini {model} (HTTP {e.code}): {err_body}"
+                text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                # إزالة أي وسوم markdown إضافية
+                clean_json = re.sub(r'^```json\s*|\s*```$', '', text, flags=re.MULTILINE).strip()
+                return json.loads(clean_json)
         except Exception as e:
-            last_err = f"Gemini {model}: {e}"
-    return None, last_err
+            print(f"INVOICE_PARSE_ERROR ({model}):", repr(e), flush=True)
+            continue
+    return None
 
-def call_groq_direct(prompt, sys_prompt):
-    if not GROQ_API_KEY:
-        return None, "GROQ_API_KEY فارغ في Vercel"
-    models = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
-    last_err = ""
-    for m in models:
-        try:
-            url = "https://api.groq.com/openai/v1/chat/completions"
-            payload = json.dumps({
-                "model": m,
-                "messages": [
-                    {"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": prompt}
-                ],
-                "temperature": 0.2,
-                "max_tokens": 800
-            }).encode("utf-8")
-            req = Request(url, data=payload, headers={
-                "Authorization": f"Bearer {GROQ_API_KEY}",
-                "Content-Type": "application/json",
-                "User-Agent": "Mozilla/5.0"
-            })
-            with urlopen(req, timeout=7) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                text = data["choices"][0]["message"]["content"].strip()
-                if text:
-                    return text, None
-        except HTTPError as e:
-            err_body = e.read().decode("utf-8", errors="ignore")[:150]
-            last_err = f"Groq {m} (HTTP {e.code}): {err_body}"
-        except Exception as e:
-            last_err = f"Groq {m}: {e}"
-    return None, last_err
-
-def run_self_diagnostic():
-    """فحص فوري شامل لحالة الشيت والذكاء الاصطناعي"""
-    inv = get_inventory_text()
-    items_count = INVENTORY_CACHE.get("items_count", 0)
-    sheet_ok = "✅ متصل (عدد المنتجات: " + str(items_count) + ")" if items_count > 0 else f"❌ خلل: {inv[:100]}"
-    
-    g_res, g_err = call_groq_direct("مرحبا", "أجب بكلمة: جاهز")
-    groq_status = "✅ سليم" if g_res else f"❌ {g_err}"
-
-    gem_res, gem_err = call_gemini_direct("مرحبا", "أجب بكلمة: جاهز")
-    gemini_status = "✅ سليم" if gem_res else f"❌ {gem_err}"
-
-    report = f"🔍 **تقرير فحص مساعد سوق الزينة:**\n"
-    report += f"📊 الشيت: {sheet_ok}\n"
-    report += f"⚡ Groq: {groq_status}\n"
-    report += f"✨ Gemini: {gemini_status}\n"
-    report += f"📱 الهاتف: {PHONE_NUMBER_ID[-4:]} | المفتاح: {'موجود' if WHATSAPP_TOKEN else 'مفقود'}"
-    return report
-
-def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
-    inv_text = get_inventory_text()
-    sys_prompt = f"""أنت المساعد الذكي الرسمي لمحل «سوق الزينة» لأسماك الزينة ومستلزمات الأحواض والحيوانات الأليفة.
-أسلوبك: ودود، موجز، خبير ومباشر.
-
-قواعد المخزون الإلزامية:
-1. انظر في جدول المنتجات أدناه؛ إذا سأل العميل عن منتج موجود، اذكر اسمه وسعره وتفاصيل غلافه المطبوعة فوراً.
-2. لا تعرض أي صنف حالته (منتهي الصلاحية).
-3. إرسال الصور: إذا كان للصنف المطلوب رابط صورة في الجدول، ضع في نهاية ردك حصراً:
-[IMAGE: الرابط_الموجود_في_الجدول]
-
-قائمة المنتجات والأسعار الحالية:
-{inv_text}"""
-
-    # فحص Groq أولاً
-    if not img_bytes:
-        res, err = call_groq_direct(prompt, sys_prompt)
-        if res:
-            return res
-
-    # فحص Gemini
-    res, err = call_gemini_direct(prompt, sys_prompt, img_bytes, img_mime)
-    if res:
-        return res
-
-    return f"أهلاً بك في محل سوق الزينة 🐠\nيسعدنا تواصلك مع إدارة المحل مباشرة هنا:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}"
+def save_invoice_to_apps_script(invoice_data, img_bytes):
+    """إرسال الفاتورة والصورة لسكريبت Apps Script لحفظها في الشيت ومجلد Drive"""
+    if not ORDER_WEBHOOK_URL:
+        return False, "رابط ORDER_WEBHOOK_URL غير مضبوط في Vercel"
+    try:
+        is_purchase = invoice_data.get("type", "purchase") == "purchase"
+        payload = {
+            "type": "purchase_invoice" if is_purchase else "sales_invoice",
+            "invoice_number": invoice_data.get("invoice_number", ""),
+            "date": invoice_data.get("date", datetime.now().strftime("%Y/%m/%d")),
+            "party": invoice_data.get("party", "مورد نقدي"),
+            "items": invoice_data.get("items", []),
+            "image_base64": base64.b64encode(img_bytes).decode("utf-8") if img_bytes else ""
+        }
+        req = Request(
+            ORDER_WEBHOOK_URL,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
+        )
+        with urlopen(req, timeout=15) as resp:
+            res_data = json.loads(resp.read().decode("utf-8"))
+            if res_data.get("status") == "success":
+                return True, res_data.get("file_url", "")
+            return False, res_data.get("message", "خطأ غير معروف")
+    except Exception as e:
+        return False, str(e)
 
 # ==========================================
-# إرسال رسائل واتساب
+# إرسال رسائل ووسائط واتساب
 # ==========================================
 def send_whatsapp_text(to_number, text):
     url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
@@ -271,8 +233,103 @@ def send_whatsapp_image(to_number, image_url, caption=""):
         print("WA_IMAGE_ERROR:", repr(e), flush=True)
         return False
 
+def download_whatsapp_image(media_id):
+    try:
+        meta_url = f"https://graph.facebook.com/v21.0/{media_id}"
+        req = Request(meta_url, headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}"})
+        with urlopen(req, timeout=8) as resp:
+            media_info = json.loads(resp.read().decode("utf-8"))
+        img_url = media_info.get("url")
+        mime_type = media_info.get("mime_type", "image/jpeg")
+        img_req = Request(img_url, headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}"})
+        with urlopen(img_req, timeout=12) as img_resp:
+            return img_resp.read(), mime_type
+    except Exception as e:
+        print("DOWNLOAD_ERROR:", repr(e), flush=True)
+        return None, None
+
+def log_question_to_sheet(question_text, has_image=False):
+    if not ORDER_WEBHOOK_URL or not question_text:
+        return
+    try:
+        payload = json.dumps({
+            "type": "question",
+            "category": "استفسار",
+            "question": f"[واتساب] {question_text[:450]}",
+            "has_image": bool(has_image)
+        }).encode("utf-8")
+        req = Request(ORDER_WEBHOOK_URL, data=payload, headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
+        with urlopen(req, timeout=5) as _:
+            pass
+    except Exception:
+        pass
+
 # ==========================================
-# موجه Vercel
+# استدعاء الذكاء الاصطناعي لمحادثات العملاء
+# ==========================================
+def call_groq_direct(prompt, sys_prompt):
+    if not GROQ_API_KEY:
+        return None
+    models = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+    for m in models:
+        try:
+            url = "https://api.groq.com/openai/v1/chat/completions"
+            payload = json.dumps({
+                "model": m,
+                "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": prompt}],
+                "temperature": 0.2, "max_tokens": 800
+            }).encode("utf-8")
+            req = Request(url, data=payload, headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
+            with urlopen(req, timeout=7) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return data["choices"][0]["message"]["content"].strip()
+        except Exception:
+            continue
+    return None
+
+def call_gemini_direct(prompt, sys_prompt, img_bytes=None, img_mime=None):
+    if not GEMINI_API_KEY:
+        return None
+    models = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.0-flash"]
+    parts = []
+    if img_bytes:
+        b64 = base64.b64encode(img_bytes).decode("utf-8")
+        parts.append({"inlineData": {"mimeType": img_mime or "image/jpeg", "data": b64}})
+    parts.append({"text": f"{sys_prompt}\n\nرسالة العميل: {prompt}"})
+    payload = json.dumps({"contents": [{"parts": parts}], "generationConfig": {"temperature": 0.2, "maxOutputTokens": 800}}).encode("utf-8")
+    for model in models:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
+            req = Request(url, data=payload, headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
+            with urlopen(req, timeout=9) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                res_parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                text = "".join([p.get("text", "") for p in res_parts if not p.get("thought")]).strip()
+                if text:
+                    return text
+        except Exception:
+            continue
+    return None
+
+def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
+    inv_text = get_inventory_text()
+    sys_prompt = f"""أنت المساعد الذكي الرسمي لمحل «سوق الزينة» لأسماك الزينة ومستلزمات الأحواض والحيوانات الأليفة.
+أسلوبك: ودود، موجز، خبير ومباشر.
+قواعد المخزون:
+1. انظر في جدول المنتجات أدناه؛ اذكر السعر والمواصفات المطبوعة فوراً.
+2. لا تعرض أي صنف حالته (منتهي الصلاحية).
+3. إرسال الصور: إذا كان للصنف رابط صورة في الجدول، ضع في نهاية الرد: [IMAGE: الرابط_الموجود_في_الجدول]
+قائمة المنتجات الحالية:
+{inv_text}"""
+    if not img_bytes:
+        res = call_groq_direct(prompt, sys_prompt)
+        if res: return res
+    res = call_gemini_direct(prompt, sys_prompt, img_bytes, img_mime)
+    if res: return res
+    return f"أهلاً بك في محل سوق الزينة 🐠\nيسعدنا تواصلك مع إدارة المحل مباشرة هنا:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}"
+
+# ==========================================
+# موجه Vercel ومعالجة الرسائل
 # ==========================================
 @app.route("/", defaults={"path": ""}, methods=["GET", "POST"])
 @app.route("/<path:path>", methods=["GET", "POST"])
@@ -298,28 +355,105 @@ def catch_all(path):
                     if len(PROCESSED_IDS) > 500:
                         PROCESSED_IDS.clear()
 
-                    sender = msg.get("from")
+                    sender = msg.get("from", "")
                     msg_type = msg.get("type")
+                    is_admin = (sender.endswith(ADMIN_PHONE[-9:]) or sender.endswith(MAIN_SHOP_WHATSAPP[-9:]))
 
-                    if msg_type == "text":
+                    # ----------------------------------------------------
+                    # 1. استقبال صورة (تصوير فاتورة للمدير أو استفسار للعميل)
+                    # ----------------------------------------------------
+                    if msg_type == "image":
+                        img_obj = msg.get("image", {})
+                        media_id = img_obj.get("id")
+                        caption = img_obj.get("caption", "").strip()
+                        img_bytes, img_mime = download_whatsapp_image(media_id) if media_id else (None, None)
+
+                        # إذا كان المرسل هو المدير وتظهر علامات فاتورة (أو أي صورة يرسلها المدير)
+                        if is_admin and img_bytes:
+                            send_whatsapp_text(sender, "⏳ جاري قراءة بيانات الفاتورة ومطابقتها حسابياً...")
+                            inv_data = parse_invoice_image(img_bytes, img_mime)
+
+                            if inv_data and inv_data.get("items"):
+                                # التحقق الحسابي
+                                items = inv_data.get("items", [])
+                                calc_total = sum(float(it.get("qty", 1)) * float(it.get("price", 0)) for it in items)
+                                printed_total = float(inv_data.get("printed_total") or calc_total)
+                                is_match = abs(calc_total - printed_total) < 1.0
+
+                                # تجهيز الملخص
+                                inv_type_ar = "فاتورة شراء (مورد)" if inv_data.get("type") == "purchase" else "فاتورة بيع (عميل)"
+                                summary = f"📋 **تقرير فحص {inv_type_ar}:**\n"
+                                summary += f"🔹 الجهة: {inv_data.get('party', 'غير محدد')}\n"
+                                summary += f"🔹 التاريخ: {inv_data.get('date', '')} | الرقم: {inv_data.get('invoice_number', 'بدون')}\n"
+                                summary += "────────────────\n"
+                                summary += "**الأصناف المقروءة:**\n"
+                                for idx, it in enumerate(items, 1):
+                                    q = it.get('qty', 1)
+                                    p = it.get('price', 0)
+                                    t = it.get('total', q * p)
+                                    summary += f"{idx}. {it.get('name')} | كمية: {q} | سعر: {p} ج | إجمالي: {t} ج\n"
+                                summary += "────────────────\n"
+                                summary += f"💰 الإجمالي المحسوب: {calc_total:.2f} ج\n"
+                                summary += f"🧾 الإجمالي المطبوع: {printed_total:.2f} ج " + ("(مطابق ✅)" if is_match else "⚠️ (يوجد فرق)") + "\n\n"
+                                summary += "لحفظ الفاتورة وتحديث رصيد المخزون في الشيت، أرسل:\n👉 **تأكيد**\n(أو أرسل **إلغاء** للتراجع)"
+
+                                PENDING_INVOICES[sender] = {
+                                    "data": inv_data,
+                                    "img_bytes": img_bytes,
+                                    "ts": time.time()
+                                }
+                                send_whatsapp_text(sender, summary)
+                                continue
+                            else:
+                                send_whatsapp_text(sender, "تعذر التعرف على بنود الفاتورة بوضوح. يرجى تصوير الفاتورة بوضوح وإعادة المحاولة.")
+                                continue
+
+                        # إذا كان المرسل عميلاً عادياً (فحص صورة سمكة أو نبات)
+                        if img_bytes:
+                            reply = generate_ai_reply(caption or "افحص هذه الصورة واشرح المشكلة والنصيحة المناسبة", img_bytes, img_mime)
+                            send_whatsapp_text(sender, reply)
+                            log_question_to_sheet(caption or "صورة", has_image=True)
+
+                    # ----------------------------------------------------
+                    # 2. استقبال الرسائل النصية
+                    # ----------------------------------------------------
+                    elif msg_type == "text":
                         text = msg.get("text", {}).get("body", "").strip()
-                        
-                        # أمر الفحص التشخيصي المباشر
-                        if text in ["/فحص", "فحص", "test", "/test"]:
-                            report = run_self_diagnostic()
-                            send_whatsapp_text(sender, report)
-                            continue
 
+                        # تأكيد أو إلغاء حفظ الفاتورة من المدير
+                        if is_admin and text in ["تأكيد", "تاكيد", "حفظ", "موافق"]:
+                            pending = PENDING_INVOICES.get(sender)
+                            if pending and (time.time() - pending["ts"] < 600):  # مهلة 10 دقائق
+                                send_whatsapp_text(sender, "⏳ جاري حفظ الفاتورة في الشيت وأرشفة الصورة في Drive...")
+                                ok, result = save_invoice_to_apps_script(pending["data"], pending["img_bytes"])
+                                if ok:
+                                    send_whatsapp_text(sender, f"✅ تم حفظ الفاتورة وتحديث المخزون بنجاح!\n📁 رابط الأرشيف: {result}")
+                                else:
+                                    send_whatsapp_text(sender, f"❌ حدث خطأ أثناء الحفظ: {result}")
+                                PENDING_INVOICES.pop(sender, None)
+                                continue
+                            else:
+                                send_whatsapp_text(sender, "لا توجد فاتورة معلقة بانتظار التأكيد (أو انتهت مهلة التأكيد).")
+                                continue
+
+                        if is_admin and text in ["إلغاء", "الغاء", "تراجع"]:
+                            if sender in PENDING_INVOICES:
+                                PENDING_INVOICES.pop(sender, None)
+                                send_whatsapp_text(sender, "تم إلغاء حفظ الفاتورة.")
+                                continue
+
+                        # رد الذكاء الاصطناعي الاعتيادي
                         raw_reply = generate_ai_reply(text)
                         image_tags = re.findall(r'\[IMAGE:\s*([^\s\]]+)\]', raw_reply)
                         clean_reply = re.sub(r'\[IMAGE:\s*[^\s\]]+\]', '', raw_reply).strip()
 
                         send_whatsapp_text(sender, clean_reply or raw_reply)
-
                         for raw_img in image_tags[:2]:
                             direct_url = get_direct_drive_url(raw_img)
                             if direct_url:
                                 send_whatsapp_image(sender, direct_url)
+
+                        log_question_to_sheet(text, has_image=False)
 
     except Exception as e:
         print("WEBHOOK_ERROR:", repr(e), flush=True)
