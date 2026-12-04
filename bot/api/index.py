@@ -457,6 +457,212 @@ def catch_all(path):
                     # 1. صورة فاتورة المورد من المدير
                     if msg_type == "image" and is_admin:
                         media_id = msg.get("image", {}).get("id")
+           
+                parsed_res = json.loads(target_json)
+                if parsed_res and parsed_res.get("items"):
+                    return parsed_res, ""
+
+        except HTTPError as he:
+            err_body = he.read().decode("utf-8", errors="ignore")
+            if he.code == 429:
+                # إيقاف التكرار فوراً إذا كان الخطأ تجاوز الحصة المؤقتة
+                last_err = "تم تجاوز حد الطلبات في الدقيقة لـ Google مؤقتاً (429). يرجى الانتظار دقيقة واحدة ثم إرسال الصورة مجدداً."
+                print("RATE_LIMIT_429:", last_err, flush=True)
+                return None, last_err
+            
+            last_err = f"[{model}] HTTP {he.code}: {err_body[:90]}"
+            print(f"API_ERR ({model}):", last_err, flush=True)
+
+        except Exception as e:
+            last_err = f"[{model}] {repr(e)[:90]}"
+            print(f"PARSER_ERR ({model}):", last_err, flush=True)
+
+    return None, last_err
+
+# ==============================================================
+# معالجة البنود المحاسبية وتطبيق القواعد الصارمة
+# ==============================================================
+def process_invoice_items(raw_data):
+    catalog = fetch_fresh_inventory(force=True)
+    processed = []
+    
+    for it in raw_data.get("items", []):
+        supplier_code = str(it.get("supplier_code", "")).strip()
+        raw_name = str(it.get("raw_name", "")).strip()
+        detected_wattage = float(it.get("detected_wattage", 0) or 0)
+        raw_qty = float(it.get("qty", 1) or 1)
+        raw_price = float(it.get("unit_price", 0) or 0)
+        total = float(it.get("total", 0) or (raw_qty * raw_price))
+        weight_kg = float(it.get("detected_weight_kg", 0) or 0)
+        cat = it.get("category", "معدات أحواض")
+
+        if detected_wattage <= 0:
+            detected_wattage = extract_wattage_from_text(raw_name) or extract_wattage_from_text(supplier_code)
+
+        clean_name = raw_name
+        clean_name = re.sub(r'\bك\b', 'كبير', clean_name)
+        clean_name = re.sub(r'\bص\b', 'صغير', clean_name)
+        if "ترسه" in clean_name: clean_name = clean_name.replace("ترسه", "سلحفاة مائية")
+        if "خناقه" in clean_name: clean_name = clean_name.replace("خناقه", "طوق كلاب جنزير")
+        if "خرطوم بمب" in clean_name: clean_name = clean_name.replace("خرطوم بمب", "خرطوم سيفون لتنظيف الحوض")
+
+        is_electrical = any(k in clean_name for k in ["سخان", "كشاف", "فلتر", "مضخة", "باور هيد", "لمبة", "سوبو"])
+        if is_electrical and detected_wattage > 0:
+            if not re.search(r'\d+\s*(?:واط|w)', clean_name.lower()):
+                clean_name = f"{clean_name} {int(detected_wattage)} واط"
+
+        if ("رمل" in clean_name or "رمل" in cat) and not re.search(r'\d+\s*(?:لتر|كيلو|كجم|l)', clean_name.lower()):
+            clean_name = f"{clean_name} 5 لتر"
+
+        if weight_kg >= 10:
+            final_unit = "كجم"
+            calc_qty = raw_qty * weight_kg
+            calc_cost = round(total / calc_qty, 2)
+            cost_per_kg = calc_cost
+        else:
+            final_unit = "علبة" if ("كنز" in clean_name or "can" in clean_name.lower()) else "قطعة"
+            calc_qty = raw_qty
+            calc_cost = raw_price
+            cost_per_kg = calc_cost / (weight_kg if weight_kg > 0 else 1)
+
+        brand = extract_brand(clean_name)
+        has_explicit_cat = any(k in clean_name for k in SPECIES_CATS)
+        has_explicit_dog = any(k in clean_name for k in SPECIES_DOGS)
+
+        if not has_explicit_cat and not has_explicit_dog:
+            inferred_cat = infer_species_by_brand_price(brand, cost_per_kg, catalog)
+            if inferred_cat:
+                cat = inferred_cat
+                if inferred_cat == "طعام قطط" and "قطط" not in clean_name:
+                    clean_name = f"طعام قطط {clean_name}"
+                elif inferred_cat == "طعام كلاب" and "كلاب" not in clean_name:
+                    clean_name = f"طعام كلاب {clean_name}"
+
+        final_name = None
+        norm_clean = normalize_ar(clean_name)
+        norm_code = normalize_ar(supplier_code)
+
+        for entry in catalog:
+            if norm_code and norm_code in entry["norm_aliases"]:
+                final_name = entry["official_name"]
+                break
+            if entry["norm_name"] == norm_clean or norm_clean in entry["norm_aliases"]:
+                if not has_conflicting_attributes(clean_name, entry["official_name"], calc_cost, entry["approx_cost"]):
+                    final_name = entry["official_name"]
+                    break
+
+        if not final_name:
+            final_name = clean_name
+
+        if weight_kg >= 10 and "كيلو" not in final_name:
+            final_name = f"{final_name} (شكارة {int(weight_kg)} كجم - بالكيلو)"
+
+        selling_price = calculate_selling_price(cat, final_unit, calc_cost)
+
+        aliases_to_save = []
+        if supplier_code: aliases_to_save.append(supplier_code)
+        if raw_name and raw_name != final_name: aliases_to_save.append(raw_name)
+
+        processed.append({
+            "supplier_code": supplier_code,
+            "raw_name": ", ".join(aliases_to_save) or raw_name,
+            "name": final_name,
+            "qty": calc_qty,
+            "unit": final_unit,
+            "cost_price": calc_cost,
+            "selling_price": selling_price,
+            "total": total,
+            "category": cat
+        })
+
+    return {
+        "invoice_number": raw_data.get("invoice_number", ""),
+        "date": raw_data.get("date", datetime.now().strftime("%Y/%m/%d")),
+        "party": raw_data.get("party", "مورد نقدي"),
+        "type": "purchase_invoice",
+        "items": processed
+    }
+
+def save_to_apps_script_direct(invoice_data, img_bytes):
+    if not ORDER_WEBHOOK_URL: return False, "رابط الـ Webhook غير مضبوط"
+    try:
+        payload = {
+            "type": "purchase_invoice",
+            "invoice_number": invoice_data.get("invoice_number", ""),
+            "date": invoice_data.get("date", ""),
+            "party": invoice_data.get("party", ""),
+            "items": invoice_data.get("items", []),
+            "image_base64": base64.b64encode(img_bytes).decode("utf-8") if img_bytes else ""
+        }
+        req = Request(ORDER_WEBHOOK_URL, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"})
+        with urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return data.get("status") == "success", data.get("file_url", "")
+    except Exception as e:
+        return False, str(e)
+
+def send_whatsapp_text(to_number, text):
+    url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
+    payload = json.dumps({"messaging_product": "whatsapp", "to": to_number, "type": "text", "text": {"body": text[:4000]}}).encode("utf-8")
+    req = Request(url, data=payload, headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}", "Content-Type": "application/json"})
+    try:
+        with urlopen(req, timeout=10) as resp: return True
+    except Exception: return False
+
+def download_whatsapp_image(media_id):
+    try:
+        req = Request(f"https://graph.facebook.com/v21.0/{media_id}", headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}"})
+        with urlopen(req, timeout=8) as resp:
+            media_info = json.loads(resp.read().decode("utf-8"))
+        img_req = Request(media_info.get("url"), headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}"})
+        with urlopen(img_req, timeout=14) as img_resp:
+            return img_resp.read(), media_info.get("mime_type", "image/jpeg")
+    except Exception: return None, None
+
+def generate_ai_reply(prompt):
+    fetch_fresh_inventory(force=False)
+    inv_text = INVENTORY_CACHE.get("text", "")
+    sys_prompt = f"""أنت المساعد الذكي لمحل «سوق الزينة» لأسماك الزينة والحيوانات الأليفة.
+أسلوبك: ودود، لبق، ومباشر. أجب من واقع قائمة المخزون الحالية:
+{inv_text}"""
+    if GROQ_API_KEY:
+        try:
+            req = Request("https://api.groq.com/openai/v1/chat/completions",
+                          data=json.dumps({"model": "llama-3.3-70b-versatile", "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": prompt}], "temperature": 0.3, "max_tokens": 800}).encode("utf-8"),
+                          headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"})
+            with urlopen(req, timeout=7) as resp:
+                return json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"].strip()
+        except Exception: pass
+    return f"أهلاً بك في محل سوق الزينة 🐠 يسعدنا تواصلك مع إدارة المحل مباشرة: https://wa.me/{MAIN_SHOP_WHATSAPP}"
+
+# ==========================================
+# موجه Vercel
+# ==========================================
+@app.route("/", defaults={"path": ""}, methods=["GET", "POST"])
+@app.route("/<path:path>", methods=["GET", "POST"])
+def catch_all(path):
+    if request.method == "GET":
+        mode, token, challenge = request.args.get("hub.mode"), request.args.get("hub.verify_token"), request.args.get("hub.challenge")
+        if mode == "subscribe" and token == VERIFY_TOKEN: return challenge, 200
+        return "Al-Hamd Souq Alzina WhatsApp Bot is running on Vercel.", 200
+
+    data = request.get_json(silent=True) or {}
+    try:
+        for entry in data.get("entry", []):
+            for change in entry.get("changes", []):
+                for msg in change.get("value", {}).get("messages", []):
+                    msg_id = msg.get("id")
+                    if not msg_id or msg_id in PROCESSED_IDS: continue
+                    PROCESSED_IDS.add(msg_id)
+                    if len(PROCESSED_IDS) > 500: PROCESSED_IDS.clear()
+
+                    sender = msg.get("from", "")
+                    msg_type = msg.get("type")
+                    is_admin = (sender.endswith(ADMIN_PHONE[-9:]) or sender.endswith(MAIN_SHOP_WHATSAPP[-9:]))
+
+                    # 1. صورة فاتورة المورد من المدير
+                    if msg_type == "image" and is_admin:
+                        media_id = msg.get("image", {}).get("id")
                         img_bytes, img_mime = download_whatsapp_image(media_id) if media_id else (None, None)
                         if img_bytes:
                             send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة عبر محرك الرؤية وتدقيق الأصناف...")
