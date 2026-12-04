@@ -34,6 +34,12 @@ DISTINCT_KEYWORDS = [
     "مكس", "خضار", "ارانب", "رومي", "سمك", "سبيشيال", "جونيور", "كيتن", "ادلت", "بالغ"
 ]
 
+# قائمة الماركات الشهيرة لفصلها وحظر دمجها
+KNOWN_BRANDS = [
+    "ريست", "دوبي", "شوفي", "ميجما", "مجما", "كيكي", "سيزار", "سيمبا",
+    "سوبو", "جوسيرا", "مياو", "رويال", "هابي كات", "دكتور بت", "برافو"
+]
+
 def normalize_ar(text):
     if not text: return ""
     t = str(text).strip().lower()
@@ -47,29 +53,40 @@ def normalize_ar(text):
 def extract_numbers_and_units(text):
     return set(re.findall(r'(\d+(?:\.\d+)?)\s*(?:لتر|كيلو|كجم|جم|واط|w|l|kg|gm)?', str(text).lower()))
 
+def extract_brand(text):
+    n = normalize_ar(text)
+    for b in KNOWN_BRANDS:
+        if b in n:
+            return b
+    return ""
+
 def is_price_conflicting(cost1, cost2, threshold=0.25):
-    """التحقق هل فارق السعر بين الصنفين كبير مما يثبت أنهما عبوتان مختلفتان"""
     c1, c2 = float(cost1 or 0), float(cost2 or 0)
     if c1 <= 0 or c2 <= 0: return False
-    diff_ratio = abs(c1 - c2) / max(c1, c2)
-    return diff_ratio > threshold
+    return (abs(c1 - c2) / max(c1, c2)) > threshold
 
 def has_conflicting_attributes(name1, name2, cost1=0, cost2=0):
     n1 = normalize_ar(name1)
     n2 = normalize_ar(name2)
 
-    # 1. اختلاف السعات والأوزان المكتوبة
+    # 1. اختلاف الماركة التجارية خط أحمر يمنع الدمج
+    b1 = extract_brand(n1)
+    b2 = extract_brand(n2)
+    if b1 and b2 and b1 != b2:
+        return True
+
+    # 2. اختلاف السعات والأوزان المكتوبة
     nums1 = extract_numbers_and_units(n1)
     nums2 = extract_numbers_and_units(n2)
     if nums1 and nums2 and nums1 != nums2:
         return True
 
-    # 2. اختلاف النكهات والأنواع
+    # 3. اختلاف النكهات والأنواع
     for kw in DISTINCT_KEYWORDS:
         if (kw in n1) != (kw in n2):
             return True
 
-    # 3. الاختلاف الكبير في سعر التكلفة (> 25%)
+    # 4. الفارق السعري الكبير (> 25%)
     if cost1 and cost2 and is_price_conflicting(cost1, cost2):
         return True
 
@@ -111,12 +128,9 @@ def fetch_fresh_inventory(force=False):
             price = clean.get("السعر", "0")
             status = clean.get("التوفر", "متوفر")
             aliases = clean.get("أسماء بديلة", "")
-            specs = clean.get("مواصفات الغلاف", "")
-            img_url = clean.get("رابط الصورة", "")
 
-            # تقدير سعر التكلفة التقديري للصنف من سعر بيعه
             selling_val = float(re.sub(r'[^\d.]', '', price) or 0)
-            approx_cost = round(selling_val / 1.3, 2) if selling_val else 0
+            approx_cost = round(selling_val / 1.35, 2) if selling_val else 0
 
             catalog.append({
                 "official_name": prod,
@@ -128,8 +142,7 @@ def fetch_fresh_inventory(force=False):
                 "norm_aliases": [normalize_ar(a) for a in aliases.split(",") if a.strip()]
             })
 
-            lines.append(f"- [{cat}] {prod} | السعر: {price} ج | الحالة: {status}" +
-                         (f" | بدائل: {aliases}" if aliases else ""))
+            lines.append(f"- [{cat}] {prod} | السعر: {price} ج | الحالة: {status}")
 
         INVENTORY_CACHE["ts"] = now
         INVENTORY_CACHE["text"] = "\n".join(lines)[:4500]
@@ -139,9 +152,9 @@ def fetch_fresh_inventory(force=False):
         print("CSV_FETCH_ERROR:", repr(e), flush=True)
         return INVENTORY_CACHE["items_catalog"]
 
-# ==========================================
-# استخراج البنود بالذكاء الاصطناعي مع القواعد المزدوجة
-# ==========================================
+# ==============================================================
+# النموذج الأول: خبير المحاسبة والمخازن الصارم (Inventory Engine)
+# ==============================================================
 def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
     catalog = fetch_fresh_inventory(force=True)
     catalog_summary = []
@@ -152,24 +165,21 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
     catalog_text = "\n".join(catalog_summary)
 
     b64 = base64.b64encode(img_bytes).decode("utf-8")
-    prompt = f"""أنت خبير فحص فواتير ومحاسب مخازن لمحل «سوق الزينة».
-استخرج بيانات الفاتورة بصيغة JSON بدقة متناهية مع تطبيق قواعد التمايز المتعددة:
+    prompt = f"""أنت نظام محاسبة ومخازن صارم وخبير بفحص الفواتير لمحل «سوق الزينة».
+مهمتك استخراج البيانات كمدخلات دفترية دقيقة دون أي تخمين أو اجتهاد.
 
-قائمة أصناف المخزون الحالية وتكلفتها التقريبية:
+قائمة أصناف المخزون المعتمدة حالياً:
 {catalog_text}
 
-قواعد الاستنتاج والتفريق التجاري الصارمة:
-1. قاعدة الحجم الافتراضي لرمل القطط:
-   - الأصل في رمل القطط أن حجم الشكارة الافتراضي هو (5 لتر). أغلب الشركات لا تذكر السعة إلا إذا كانت 10 لتر فأكثر.
-   - إذا كان الصنف رمل قطط ولم يُذكر حجمه في الفاتورة، فالافتراضي هو 5 لتر (مثال: رمل ريست أسود = رمل قطط ريست أسود 5 لتر).
-2. قاعدة الاستنتاج بالفارق السعري:
-   - قارن سعر الشراء في الفاتورة مع التكلفة التقريبية للأصناف بالقائمة.
-   - إذا كان الفارق السعري كبيراً (> 25%) مثل (رمل بـ 38 ج مقابل رمل بـ 64 ج)، فهما حجمان مختلفان تماماً ولا تدمجهما إطلاقاً!
-3. قاعدة النكهات والأصناف الوظيفية:
-   - لا تدمج نكهة بأخرى (شوفي لحمة، شوفي فراخ، شوفي سلمون، شوفي علاجي هي أصناف مستقلة تماماً).
-4. شرط المطابقة في official_match:
-   - لا تضع الاسم في official_match إلا إذا تطابق في: (الماركة + النكهة + الحجم + توافق السعر). إذا اختلف أي معيار، اترك official_match فارغاً "" واكتب الاسم الدقيق في clean_name.
-5. اعزل أي كود مورد إنجليزي في supplier_code وتجاهل شخبطة القلم الجاف.
+قواعد المحاسبة والفصل الإلزامية:
+1. قاعدة عزل الماركات التجارية (Brand Isolation):
+   - الماركات المختلفة أصناف مختلفة تماماً (مثال: رمل ريست صنف مستقل، ورمل دوبي صنف مستقل تماماً). ممنوع دمج ماركة في أخرى إطلاقاً!
+2. قاعدة الأصناف والنكهات:
+   - لا تدمج صنفاً في آخر إلا إذا تطابقت: [الماركة] + [النكهة أو النوع] + [السعة أو الحجم] بنسبة 100%.
+   - إذا كان الصنف يحمل ماركة مختلفة عن القائمة، اتركه صنفاً جديداً مستقلاً تماماً واجعل official_match فارغاً "".
+3. قاعدة رمل القطط:
+   - الحجم الافتراضي لرمل القطط هو (5 لتر) إلا إذا نُص على 10 لتر فأكثر.
+4. اعزل كود المورد الإنجليزي في supplier_code، واكتب الاسم الصريح في clean_name.
 
 أرجع كود JSON فقط:
 {{
@@ -180,8 +190,8 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
   "items": [
     {{
       "supplier_code": "كود الصنف إن وجد",
-      "clean_name": "الاسم العربي الدقيق موضحاً به النكهة والسعة (مثل: رمل قطط ريست أسود 5 لتر)",
-      "official_match": "الاسم المطابق تماماً من القائمة فقط، أو فارغ",
+      "clean_name": "الاسم العربي النظيف موضحاً به الماركة والسعة",
+      "official_match": "الاسم المطابق تماماً بنسبة 100% فقط أو فارغ",
       "qty": 1,
       "unit_price": 50.0,
       "total": 50.0,
@@ -193,21 +203,31 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
 
     payload = json.dumps({
         "contents": [{"parts": [{"text": prompt}, {"inlineData": {"mimeType": img_mime, "data": b64}}]}],
-        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 3000, "responseMimeType": "application/json"}
+        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 3000, "responseMimeType": "application/json"}
     }).encode("utf-8")
 
-    for model in ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.0-flash"]:
+    official_models = ["gemini-2.0-flash", "gemini-1.5-flash"]
+    for model in official_models:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
             req = Request(url, data=payload, headers={"Content-Type": "application/json"})
             with urlopen(req, timeout=18) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                match = re.search(r'(\{[\s\S]*\})', text)
-                if match: return json.loads(match.group(1))
+                candidates = data.get("candidates", [])
+                if not candidates: continue
+                parts = candidates[0].get("content", {}).get("parts", [])
+                full_text = "".join([p.get("text", "") for p in parts if "text" in p and not p.get("thought")]).strip()
+                clean_json = re.sub(r'^```json\s*|\s*```$', '', full_text, flags=re.MULTILINE).strip()
+                match = re.search(r'(\{[\s\S]*\})', clean_json)
+                target_json = match.group(1) if match else clean_json
+                target_json = re.sub(r',\s*([\]}])', r'\1', target_json)
+                parsed_res = json.loads(target_json)
+                if parsed_res and parsed_res.get("items"):
+                    return parsed_res
         except Exception as e:
             print(f"PARSER_ERROR ({model}):", repr(e), flush=True)
             continue
+            
     return None
 
 def process_invoice_items(raw_data):
@@ -222,23 +242,19 @@ def process_invoice_items(raw_data):
         raw_price = float(it.get("unit_price", 0) or 0)
         total = float(it.get("total", 0) or (raw_qty * raw_price))
         weight_kg = float(it.get("detected_weight_kg", 0) or 0)
-        cat = it.get("category", "طعام")
+        cat = it.get("category", "رمل قطط")
 
-        # ضبط حجم الرمل الافتراضي (5 لتر) إذا كان البند رمل ولم تُحدد سعته
         if ("رمل" in clean_name or "رمل" in cat) and not re.search(r'\d+\s*(?:لتر|كيلو|كجم|l)', clean_name.lower()):
             clean_name = f"{clean_name} 5 لتر"
 
         final_name = None
 
-        # 1. فحص الاسم المطابق وتدقيق السعر والنكهات
         if official_match:
-            # البحث عن سعر الصنف المطابق للتأكد من عدم وجود تعارض سعري (> 25%)
             matched_entry = next((e for e in catalog if e["official_name"] == official_match), None)
             target_cost = matched_entry["approx_cost"] if matched_entry else 0
             if not has_conflicting_attributes(clean_name, official_match, raw_price, target_cost):
                 final_name = official_match
 
-        # 2. فحص البدائل في الكتالوج مع التدقيق السعري الصارم
         if not final_name:
             norm_clean = normalize_ar(clean_name)
             norm_code = normalize_ar(supplier_code)
@@ -251,11 +267,9 @@ def process_invoice_items(raw_data):
                         final_name = entry["official_name"]
                         break
 
-        # 3. إذا فشلت المطابقة فهو صنف جديد مستقل
         if not final_name:
             final_name = clean_name
 
-        # قاعدة شكائر الدراي فود الكبيرة (10 كجم فأكثر للحيوانات)
         if weight_kg >= 10:
             final_unit = "كجم"
             calc_qty = raw_qty * weight_kg
@@ -311,6 +325,30 @@ def save_to_apps_script_direct(invoice_data, img_bytes):
     except Exception as e:
         return False, str(e)
 
+# ==============================================================
+# النموذج الثاني: بائع ومساعد خدمة العملاء الذكي (Sales Agent)
+# ==============================================================
+def generate_ai_reply(prompt):
+    fetch_fresh_inventory(force=False)
+    inv_text = INVENTORY_CACHE.get("text", "")
+    sys_prompt = f"""أنت المساعد الذكي لمحل «سوق الزينة» لأسماك الزينة والحيوانات الأليفة.
+أسلوبك: ودود، لبق، خبير، ومساعد بيعي محترف.
+مهمتك:
+1. الإجابة عن توفر وأسعار المنتجات من القائمة المتاحة أدناه.
+2. إذا سأل العميل عن صنف غير متوفر، اقترح عليه صنفاً مشابهاً من المتاح بلطف.
+3. اكتب الاسم بالعربية الواضحة مع السعر.
+قائمة المخزون الحالية:
+{inv_text}"""
+    if GROQ_API_KEY:
+        try:
+            req = Request("https://api.groq.com/openai/v1/chat/completions",
+                          data=json.dumps({"model": "llama-3.3-70b-versatile", "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": prompt}], "temperature": 0.3, "max_tokens": 800}).encode("utf-8"),
+                          headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"})
+            with urlopen(req, timeout=7) as resp:
+                return json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"].strip()
+        except Exception: pass
+    return f"أهلاً بك في محل سوق الزينة 🐠 يسعدنا تواصلك مع إدارة المحل مباشرة: https://wa.me/{MAIN_SHOP_WHATSAPP}"
+
 def send_whatsapp_text(to_number, text):
     url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
     payload = json.dumps({"messaging_product": "whatsapp", "to": to_number, "type": "text", "text": {"body": text[:4000]}}).encode("utf-8")
@@ -329,24 +367,8 @@ def download_whatsapp_image(media_id):
             return img_resp.read(), media_info.get("mime_type", "image/jpeg")
     except Exception: return None, None
 
-def generate_ai_reply(prompt):
-    fetch_fresh_inventory(force=False)
-    inv_text = INVENTORY_CACHE.get("text", "")
-    sys_prompt = f"""أنت المساعد الذكي لمحل «سوق الزينة».
-أجب بود واختصار بالعربية الفصحى من واقع المخزون والأسعار:
-{inv_text}"""
-    if GROQ_API_KEY:
-        try:
-            req = Request("https://api.groq.com/openai/v1/chat/completions",
-                          data=json.dumps({"model": "llama-3.3-70b-versatile", "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 800}).encode("utf-8"),
-                          headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"})
-            with urlopen(req, timeout=7) as resp:
-                return json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"].strip()
-        except Exception: pass
-    return f"أهلاً بك في محل سوق الزينة 🐠 يسعدنا تواصلك مع إدارة المحل مباشرة: https://wa.me/{MAIN_SHOP_WHATSAPP}"
-
 # ==========================================
-# موجه Vercel
+# موجه الأحداث (Webhook Router)
 # ==========================================
 @app.route("/", defaults={"path": ""}, methods=["GET", "POST"])
 @app.route("/<path:path>", methods=["GET", "POST"])
@@ -370,18 +392,19 @@ def catch_all(path):
                     msg_type = msg.get("type")
                     is_admin = (sender.endswith(ADMIN_PHONE[-9:]) or sender.endswith(MAIN_SHOP_WHATSAPP[-9:]))
 
+                    # 1. مسار المحاسبة والمخازن (خاص بالمدير وفواتيره)
                     if msg_type == "image" and is_admin:
                         media_id = msg.get("image", {}).get("id")
                         img_bytes, img_mime = download_whatsapp_image(media_id) if media_id else (None, None)
                         if img_bytes:
-                            send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة ومطابقة الأسعار والسعات الافتراضية وترحيلها للشيت...")
+                            send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة عبر محرك المحاسبة الصارم وعزل الماركات...")
                             raw_data = parse_invoice_image(img_bytes, img_mime)
                             if raw_data and raw_data.get("items"):
                                 inv_processed = process_invoice_items(raw_data)
                                 ok, res = save_to_apps_script_direct(inv_processed, img_bytes)
                                 if ok:
                                     calc_total = sum(float(x["total"]) for x in inv_processed["items"])
-                                    report = f"✅ *تم ترحيل الفاتورة وتدقيق الأصناف والسعات بنجاح!*\n"
+                                    report = f"✅ *تم تسجيل الفاتورة وفصل الماركات بنجاح!*\n"
                                     report += f"🏢 المورد: {inv_processed['party']} | 💰 الإجمالي: {calc_total:.2f} ج\n"
                                     report += f"📦 عدد البنود: {len(inv_processed['items'])} صنف\n"
                                     report += "──────────────────\n"
@@ -389,7 +412,7 @@ def catch_all(path):
                                         code_txt = f" [{it['supplier_code']}]" if it.get("supplier_code") else ""
                                         report += f"{idx}. {it['name']}{code_txt} — {it['qty']} {it['unit']} (تكلفة: {it['cost_price']:.2f} ج)\n"
                                     report += "──────────────────\n"
-                                    report += "💡 طُبقت قاعدة السعة الافتراضية للرمل (5 لتر) والتفريق السعري تلقائياً."
+                                    report += "💡 طُبق مبدأ عزل الماركات التجارية؛ كل شركة تسجل في صنف منفصل تماماً."
                                     send_whatsapp_text(sender, report)
                                 else:
                                     send_whatsapp_text(sender, f"❌ حدث خطأ أثناء الترحيل: {res}")
@@ -397,6 +420,7 @@ def catch_all(path):
                                 send_whatsapp_text(sender, "تعذر قراءة بيانات الفاتورة بوضوح.")
                         continue
 
+                    # 2. مسار المبيعات وخدمة العملاء (محادثات الزبائن)
                     if msg_type == "text":
                         user_text = msg.get("text", {}).get("body", "").strip()
                         reply = generate_ai_reply(user_text)
