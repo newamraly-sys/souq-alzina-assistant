@@ -89,22 +89,29 @@ def load_inventory_metadata():
 # قراءة الفاتورة مع استخراج التعريب الصوتي للماركات
 # ==========================================
 def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
+    items_map, aliases_map = load_inventory_metadata()
+    existing_items_names = list(items_map.keys())
+    existing_aliases_names = list(aliases_map.keys())
+    sample_known = ", ".join((existing_items_names + existing_aliases_names)[:60])
+
     b64 = base64.b64encode(img_bytes).decode("utf-8")
-    prompt = """أنت مدقق فواتير لمحل «سوق الزينة». استخرج بيانات الفاتورة بصيغة JSON فقط:
+    prompt = f"""أنت مدقق فواتير لمحل «سوق الزينة». استخرج بيانات الفاتورة بصيغة JSON فقط:
 1. invoice_number: رقم الفاتورة أو "".
 2. date: تاريخ الفاتورة بصيغة YYYY/MM/DD.
 3. party: اسم المورد.
 4. items: مصفوفة بالبنود، كل بند يحتوي على:
-   - raw_name: اسم الصنف الحرفي المطبوع في الفاتورة (مثل Doodzy Cat Super Premium 15k).
-   - name_ar: الاسم التجاري العربي الواضح المحدد للصنف مع كتابة الماركة بنطقها العربي (مثال: طعام قطط دودزي سوبر بريميم / دراي كلاب سيزار).
-   - brand_arabic: النطق العربي الصوتي لاسم الماركة التجارية (مثال: Doodzy -> دودزي, CEZAR -> سيزار, SOBO -> سوبو, Josera -> جوسيرا, Me-O -> مياو).
-   - qty: الكمية.
+   - raw_name: اسم الصنف الحرفي المطبوع في الفاتورة.
+   - name_ar: الاسم التجاري العربي الواضح المحدد للصنف.
+   - brand_arabic: النطق العربي الصوتي للماركة (مثل Doodzy -> دودزي).
+   - matched_existing_name: إذا كان هذا الصنف يطابق أو يشبه أي صنف موجود بالفعل في قائمة المحل التالية: [{sample_known}]، فاكتب الاسم المسجل في المحل بالضبط هنا. وإذا كان صنفاً جديداً تماماً اكتب "".
+   - qty: الكمية كرقم.
    - unit_price: سعر شراء الوحدة.
-   - total: الإجمالي.
+   - total: الإجمالي للبند.
    - detected_weight_kg: الوزن بالكيلو إذا وجد (مثل 15 أو 10)، وإلا 0.
    - category_guess: القسم ("طعام", "معدات أحواض", "أسماك زينة", "مستلزمات").
 5. printed_total: الإجمالي المطبوع أسفل الفاتورة.
-أرجع كود JSON فقط:"""
+
+أرجع كود JSON فقط دون شروحات خارجية:"""
 
     payload = json.dumps({
         "contents": [{"parts": [{"text": prompt}, {"inlineData": {"mimeType": img_mime, "data": b64}}]}],
