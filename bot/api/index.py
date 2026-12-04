@@ -28,6 +28,7 @@ ADMIN_PHONE = os.environ.get("ADMIN_PHONE", "201063512728")
 
 PROCESSED_IDS = set()
 INVENTORY_CACHE = {"ts": 0, "text": "", "items_catalog": []}
+ACTIVE_GEMINI_MODELS = []
 
 DISTINCT_KEYWORDS = [
     "علاجي", "لحم", "لحمه", "لحمة", "فراخ", "دجاج", "سلمون", "تونة", "تونا",
@@ -132,12 +133,45 @@ def fetch_fresh_inventory(force=False):
         return INVENTORY_CACHE["items_catalog"]
 
 # ==============================================================
-# محرك الاستخراج البصري السريع (OCR النقي بدون إثقال)
+# كاشف الموديلات النشطة تلقائياً من خوادم Google AI Studio
+# ==============================================================
+def discover_active_gemini_models():
+    global ACTIVE_GEMINI_MODELS
+    if ACTIVE_GEMINI_MODELS:
+        return ACTIVE_GEMINI_MODELS
+    try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
+        req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            available = []
+            for m in data.get("models", []):
+                methods = m.get("supportedGenerationMethods", [])
+                if "generateContent" in methods:
+                    name = m.get("name", "").replace("models/", "")
+                    available.append(name)
+            
+            # ترتيب الموديلات: إعطاء الأولوية لموديلات flash الخفيفة والحديثة
+            priority = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-2.0-flash"]
+            sorted_models = [p for p in priority if p in available]
+            for a in available:
+                if a not in sorted_models and "flash" in a.lower():
+                    sorted_models.append(a)
+            
+            ACTIVE_GEMINI_MODELS = sorted_models if sorted_models else ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+            print("DISCOVERED_GEMINI_MODELS:", ACTIVE_GEMINI_MODELS, flush=True)
+            return ACTIVE_GEMINI_MODELS
+    except Exception as e:
+        print("DISCOVER_MODELS_ERR:", repr(e), flush=True)
+        return ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash"]
+
+# ==============================================================
+# استخراج الفاتورة البصري (OCR)
 # ==============================================================
 def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
     b64 = base64.b64encode(img_bytes).decode("utf-8")
-    prompt = """أنت نظام قراءة فواتير عالي الدقة.
-استخرج بيانات الفاتورة المرفقة واقرأ جميع الأسطر حتى وإن وُجدت خطوط شطب أو علامات تدقيق يدوية.
+    prompt = """أنت نظام قراءة فواتير عالي الدقة لمحل «سوق الزينة».
+استخرج بيانات الفاتورة المرفقة واقرأ كافة الأسطر حتى وإن وُجدت خطوط شطب أو علامات تدقيق يدوية.
 إذا وُجد كود إنجليزي للمورد (مثل mma13-301 أو mw12-587)، اعزل الكود في supplier_code، واكتب الاسم العربي في raw_name.
 
 أرجع كود JSON فقط بالهيكل التالي:
@@ -164,9 +198,10 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
         "generationConfig": {"temperature": 0.0, "maxOutputTokens": 3000, "responseMimeType": "application/json"}
     }).encode("utf-8")
 
-    official_models = ["gemini-2.0-flash", "gemini-1.5-flash"]
+    models_to_try = discover_active_gemini_models()
     last_err = ""
-    for model in official_models:
+
+    for model in models_to_try:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
             req = Request(url, data=payload, headers={"Content-Type": "application/json"})
@@ -175,14 +210,18 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
                 candidates = data.get("candidates", [])
                 if not candidates: continue
                 parts = candidates[0].get("content", {}).get("parts", [])
-                full_text = "".join([p.get("text", "") for p in parts if "text" in p and not p.get("thought")]).strip()
-                if not full_text:
-                    full_text = "".join([p.get("text", "") for p in parts if "text" in p]).strip()
+                
+                # استخراج نصوص الإجابة وتجاوز أجزاء الـ thought
+                text_parts = [p["text"] for p in parts if "text" in p and not p.get("thought", False)]
+                if not text_parts:
+                    text_parts = [p["text"] for p in parts if "text" in p]
+                full_text = "".join(text_parts).strip()
                 
                 clean_json = re.sub(r'^```json\s*|\s*```$', '', full_text, flags=re.MULTILINE).strip()
                 match = re.search(r'(\{[\s\S]*\})', clean_json)
                 target_json = match.group(1) if match else clean_json
                 target_json = re.sub(r',\s*([\]}])', r'\1', target_json)
+                
                 parsed_res = json.loads(target_json)
                 if parsed_res and parsed_res.get("items"):
                     return parsed_res, ""
@@ -193,7 +232,7 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
         except Exception as e:
             last_err = repr(e)
             print(f"PARSER_ERR ({model}):", last_err, flush=True)
-            
+
     return None, last_err
 
 # ==============================================================
@@ -212,7 +251,7 @@ def process_invoice_items(raw_data):
         weight_kg = float(it.get("detected_weight_kg", 0) or 0)
         cat = it.get("category", "معدات أحواض")
 
-        # فك الاختصارات الشائعة
+        # فك الاختصارات التجارية الشائعة
         clean_name = raw_name
         clean_name = re.sub(r'\bك\b', 'كبير', clean_name)
         clean_name = re.sub(r'\bص\b', 'صغير', clean_name)
@@ -220,7 +259,7 @@ def process_invoice_items(raw_data):
         if "خناقه" in clean_name: clean_name = clean_name.replace("خناقه", "طوق كلاب جنزير")
         if "خرطوم بمب" in clean_name: clean_name = clean_name.replace("خرطوم بمب", "خرطوم سيفون لتنظيف الحوض")
 
-        # قاعدة الحجم الافتراضي للرمل (5 لتر)
+        # قاعدة السعة الافتراضية لرمل القطط (5 لتر)
         if ("رمل" in clean_name or "رمل" in cat) and not re.search(r'\d+\s*(?:لتر|كيلو|كجم|l)', clean_name.lower()):
             clean_name = f"{clean_name} 5 لتر"
 
@@ -228,7 +267,7 @@ def process_invoice_items(raw_data):
         norm_clean = normalize_ar(clean_name)
         norm_code = normalize_ar(supplier_code)
 
-        # المطابقة الدقيقة مع منع التعارض (الماركة، النكهة، السعر)
+        # المطابقة الدقيقة مع منع تعارض الماركة أو النكهة أو السعر
         for entry in catalog:
             if norm_code and norm_code in entry["norm_aliases"]:
                 final_name = entry["official_name"]
@@ -355,12 +394,12 @@ def catch_all(path):
                     msg_type = msg.get("type")
                     is_admin = (sender.endswith(ADMIN_PHONE[-9:]) or sender.endswith(MAIN_SHOP_WHATSAPP[-9:]))
 
-                    # 1. صورة فاتورة المورد
+                    # معالجة فاتورة الشراء من المدير
                     if msg_type == "image" and is_admin:
                         media_id = msg.get("image", {}).get("id")
                         img_bytes, img_mime = download_whatsapp_image(media_id) if media_id else (None, None)
                         if img_bytes:
-                            send_whatsapp_text(sender, "⏳ جاري قراءة الفاتورة وتدقيق الأصناف برمجياً وترحيلها للشيت...")
+                            send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة عبر الموديل النشط وتدقيق الأصناف للشيت...")
                             raw_data, err_details = parse_invoice_image(img_bytes, img_mime)
                             if raw_data and raw_data.get("items"):
                                 inv_processed = process_invoice_items(raw_data)
@@ -375,7 +414,7 @@ def catch_all(path):
                                         code_txt = f" [{it['supplier_code']}]" if it.get("supplier_code") else ""
                                         report += f"{idx}. {it['name']}{code_txt} — {it['qty']} {it['unit']} (تكلفة: {it['cost_price']:.2f} ج)\n"
                                     report += "──────────────────\n"
-                                    report += "💡 طُبق عزل الماركات والنكهات بدقة تامة."
+                                    report += "💡 عزل الماركات والنكهات مفعل، وأي تعديل تدخله بالشيت يتعلمه النظام فوراً."
                                     send_whatsapp_text(sender, report)
                                 else:
                                     send_whatsapp_text(sender, f"❌ حدث خطأ أثناء الترحيل: {res}")
@@ -384,7 +423,7 @@ def catch_all(path):
                                 send_whatsapp_text(sender, f"تعذر قراءة بيانات الفاتورة بوضوح{err_msg}.")
                         continue
 
-                    # 2. استفسارات العملاء
+                    # استفسارات العملاء
                     if msg_type == "text":
                         user_text = msg.get("text", {}).get("body", "").strip()
                         reply = generate_ai_reply(user_text)
