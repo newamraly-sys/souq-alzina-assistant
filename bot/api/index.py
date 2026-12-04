@@ -27,11 +27,18 @@ MAIN_SHOP_WHATSAPP = os.environ.get("MAIN_SHOP_WHATSAPP", "201063512728")
 ADMIN_PHONE = os.environ.get("ADMIN_PHONE", "201063512728")
 
 PROCESSED_IDS = set()
-INVENTORY_CACHE = {"ts": 0, "text": "", "items_map": {}, "aliases_map": {}}
+INVENTORY_CACHE = {"ts": 0, "text": "", "items_catalog": []}
 
-# ==========================================
-# هوامش الربح الصارمة والتقريب التجاري
-# ==========================================
+def normalize_ar(text):
+    if not text: return ""
+    t = str(text).strip().lower()
+    t = re.sub(r'[أإآ]', 'ا', t)
+    t = re.sub(r'ة', 'ه', t)
+    t = re.sub(r'ى', 'ي', t)
+    t = re.sub(r'[\u064B-\u065F]', '', t)
+    t = re.sub(r'[-_()\[\]/]', ' ', t)
+    return re.sub(r'\s+', ' ', t).strip()
+
 def calculate_selling_price(category, unit, cost_price):
     cost = float(cost_price or 0)
     if cost <= 0: return 0.0
@@ -44,17 +51,23 @@ def calculate_selling_price(category, unit, cost_price):
     raw = cost * margin
     return float(math.ceil(raw / 5.0) * 5) if raw > 50 else float(math.ceil(raw))
 
-def load_inventory_metadata():
+def fetch_fresh_inventory(force=False):
     now = time.time()
-    if now - INVENTORY_CACHE["ts"] < 60 and INVENTORY_CACHE["items_map"]:
-        return INVENTORY_CACHE["items_map"], INVENTORY_CACHE["aliases_map"]
-    if not SHEET_CSV_URL: return {}, {}
+    if not force and (now - INVENTORY_CACHE["ts"] < 20) and INVENTORY_CACHE["items_catalog"]:
+        return INVENTORY_CACHE["items_catalog"]
+    if not SHEET_CSV_URL: return []
+
     try:
-        req = Request(SHEET_CSV_URL, headers={"User-Agent": "Mozilla/5.0"})
+        # كسر الكاش بإضافة باراميتر زمني
+        sep = "&" if "?" in SHEET_CSV_URL else "?"
+        bust_url = f"{SHEET_CSV_URL}{sep}_nocache={int(now)}"
+        req = Request(bust_url, headers={"User-Agent": "Mozilla/5.0", "Cache-Control": "no-cache"})
         with urlopen(req, timeout=8) as resp:
             content = resp.read().decode("utf-8-sig", errors="ignore")
         reader = csv.DictReader(io.StringIO(content))
-        items_map, aliases_map, lines = {}, {}, []
+        
+        catalog = []
+        lines = []
         for row in reader:
             clean = {(k or "").strip(): (v or "").strip() for k, v in row.items()}
             prod = clean.get("المنتج", "")
@@ -66,52 +79,72 @@ def load_inventory_metadata():
             specs = clean.get("مواصفات الغلاف", "")
             img_url = clean.get("رابط الصورة", "")
 
-            items_map[prod.lower()] = {"name": prod, "category": cat, "price": price, "status": status}
-            if aliases:
-                for al in aliases.split(","):
-                    al_clean = al.strip().lower()
-                    if al_clean: aliases_map[al_clean] = prod
+            catalog.append({
+                "official_name": prod,
+                "norm_name": normalize_ar(prod),
+                "category": cat,
+                "price": price,
+                "aliases": [a.strip() for a in aliases.split(",") if a.strip()],
+                "norm_aliases": [normalize_ar(a) for a in aliases.split(",") if a.strip()]
+            })
 
             lines.append(f"- [{cat}] {prod} | السعر: {price} ج | الحالة: {status}" +
+                         (f" | بدائل: {aliases}" if aliases else "") +
                          (f" | مواصفات: {specs}" if specs else "") +
-                         (f" | بدائل_وبحث: {aliases}" if aliases else "") +
                          (f" | رابط_الصورة: {img_url}" if img_url else ""))
 
         INVENTORY_CACHE["ts"] = now
         INVENTORY_CACHE["text"] = "\n".join(lines)[:4500]
-        INVENTORY_CACHE["items_map"] = items_map
-        INVENTORY_CACHE["aliases_map"] = aliases_map
-        return items_map, aliases_map
-    except Exception:
-        return INVENTORY_CACHE["items_map"], INVENTORY_CACHE["aliases_map"]
+        INVENTORY_CACHE["items_catalog"] = catalog
+        return catalog
+    except Exception as e:
+        print("CSV_FETCH_ERROR:", repr(e), flush=True)
+        return INVENTORY_CACHE["items_catalog"]
 
 # ==========================================
-# قراءة الفاتورة مع استخراج التعريب الصوتي للماركات
+# قراءة الفاتورة مع التعلّم والمطابقة الذكية
 # ==========================================
 def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
-    items_map, aliases_map = load_inventory_metadata()
-    existing_items_names = list(items_map.keys())
-    existing_aliases_names = list(aliases_map.keys())
-    sample_known = ", ".join((existing_items_names + existing_aliases_names)[:60])
+    catalog = fetch_fresh_inventory(force=True)
+    
+    # تجهيز ملخص الكتالوج والأسماء البديلة للنموذج
+    catalog_summary = []
+    for item in catalog[:60]:
+        al_str = f" (بدائل: {', '.join(item['aliases'])})" if item['aliases'] else ""
+        catalog_summary.append(f"• {item['official_name']}{al_str}")
+    catalog_text = "\n".join(catalog_summary)
 
     b64 = base64.b64encode(img_bytes).decode("utf-8")
-    prompt = f"""أنت مدقق فواتير لمحل «سوق الزينة». استخرج بيانات الفاتورة بصيغة JSON فقط:
-1. invoice_number: رقم الفاتورة أو "".
-2. date: تاريخ الفاتورة بصيغة YYYY/MM/DD.
-3. party: اسم المورد.
-4. items: مصفوفة بالبنود، كل بند يحتوي على:
-   - raw_name: اسم الصنف الحرفي المطبوع في الفاتورة.
-   - name_ar: الاسم التجاري العربي الواضح المحدد للصنف.
-   - brand_arabic: النطق العربي الصوتي للماركة (مثل Doodzy -> دودزي).
-   - matched_existing_name: إذا كان هذا الصنف يطابق أو يشبه أي صنف موجود بالفعل في قائمة المحل التالية: [{sample_known}]، فاكتب الاسم المسجل في المحل بالضبط هنا. وإذا كان صنفاً جديداً تماماً اكتب "".
-   - qty: الكمية كرقم.
-   - unit_price: سعر شراء الوحدة.
-   - total: الإجمالي للبند.
-   - detected_weight_kg: الوزن بالكيلو إذا وجد (مثل 15 أو 10)، وإلا 0.
-   - category_guess: القسم ("طعام", "معدات أحواض", "أسماك زينة", "مستلزمات").
-5. printed_total: الإجمالي المطبوع أسفل الفاتورة.
+    prompt = f"""أنت محاسب ومدقق فواتير لمحل «سوق الزينة».
+مهمتك استخراج بنود الفاتورة ومطابقتها إجبارياً مع قائمة أصناف المحل المعتمدة أدناه.
 
-أرجع كود JSON فقط دون شروحات خارجية:"""
+قائمة أصناف المحل المعتمدة حالياً مع أسمائها البديلة:
+{catalog_text}
+
+قواعد المطابقة والتعلم:
+1. انظر لكل بند في الفاتورة؛ إذا كان يطابق أو يشبه أي صنف في القائمة أعلاه (سواء بالاسم الرسمي أو بأسماء الموردين البديلة أو بالتعريب)، اكتب في حقل official_match الاسم الرسمي المعتمد من القائمة بالضبط.
+2. إذا كان الصنف جديداً تماماً ولم يسبق تسجيله بالقائمة، اترك official_match فارغاً ""، واكتب اسماً عربياً واضحاً في name_ar.
+3. استخرج الاسم المطبوع نصاً في raw_name.
+
+أرجع JSON فقط:
+{{
+  "invoice_number": "رقم الفاتورة أو فارغ",
+  "date": "YYYY/MM/DD",
+  "party": "اسم المورد",
+  "items": [
+    {{
+      "raw_name": "الاسم المطبوع بالفاتورة",
+      "official_match": "الاسم الرسمي المطابق من القائمة أو فارغ",
+      "name_ar": "الاسم التجاري العربي المقترح إن كان جديداً",
+      "brand_arabic": "النطق العربي للماركة مثل دودزي أو سيزار",
+      "qty": 1,
+      "unit_price": 50,
+      "total": 50,
+      "detected_weight_kg": 0,
+      "category_guess": "طعام أو معدات أحواض أو أسماك زينة أو مستلزمات"
+    }}
+  ]
+}}"""
 
     payload = json.dumps({
         "contents": [{"parts": [{"text": prompt}, {"inlineData": {"mimeType": img_mime, "data": b64}}]}],
@@ -132,10 +165,12 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
     return None
 
 def process_invoice_items(raw_data):
-    items_map, aliases_map = load_inventory_metadata()
+    catalog = fetch_fresh_inventory(force=False)
     processed = []
+    
     for it in raw_data.get("items", []):
         raw_name = str(it.get("raw_name", "")).strip()
+        official_match = str(it.get("official_match", "")).strip()
         name_ar = str(it.get("name_ar", "")).strip() or raw_name
         brand_ar = str(it.get("brand_arabic", "")).strip()
         raw_qty = float(it.get("qty", 1) or 1)
@@ -144,19 +179,27 @@ def process_invoice_items(raw_data):
         weight_kg = float(it.get("detected_weight_kg", 0) or 0)
         cat = it.get("category_guess", "طعام")
 
-        # مطابقة الاسم الحالي أو بالأسماء البديلة
-        matched_name = items_map.get(raw_name.lower(), {}).get("name") or aliases_map.get(raw_name.lower())
-        if not matched_name and brand_ar:
-            matched_name = items_map.get(brand_ar.lower(), {}).get("name") or aliases_map.get(brand_ar.lower())
+        # 1. فحص المطابقة المباشرة من الموديل أو بالبحث الذاتي في الكتالوج
+        final_name = None
+        if official_match:
+            final_name = official_match
+        else:
+            norm_raw = normalize_ar(raw_name)
+            for entry in catalog:
+                if entry["norm_name"] == norm_raw or norm_raw in entry["norm_aliases"]:
+                    final_name = entry["official_name"]
+                    break
 
-        final_name = matched_name or name_ar
+        if not final_name:
+            final_name = name_ar
 
+        # 2. تطبيق قاعدة الشكائر الكبيرة (10 كجم فأكثر)
         if weight_kg >= 10:
             final_unit = "كجم"
             calc_qty = raw_qty * weight_kg
             calc_cost = round(total / calc_qty, 2)
-            if not matched_name:
-                final_name = f"{name_ar} (شكارة {int(weight_kg)} كجم - بالكيلو)"
+            if not official_match and "كيلو" not in final_name:
+                final_name = f"{final_name} (شكارة {int(weight_kg)} كجم - بالكيلو)"
         else:
             final_unit = "علبة" if ("كنز" in raw_name or "can" in raw_name.lower()) else "قطعة"
             calc_qty = raw_qty
@@ -164,15 +207,10 @@ def process_invoice_items(raw_data):
 
         selling_price = calculate_selling_price(cat, final_unit, calc_cost)
 
-        # دمج الاسم الخام مع التعريب الصوتي ليُحفظ في عمود أسماء بديلة
-        alias_tokens = [raw_name]
-        if brand_ar and brand_ar not in alias_tokens:
-            alias_tokens.append(brand_ar)
-        combined_alias = ", ".join(alias_tokens)
-
         processed.append({
-            "raw_name": combined_alias,
+            "raw_name": raw_name,
             "name": final_name,
+            "brand_arabic": brand_ar,
             "qty": calc_qty,
             "unit": final_unit,
             "cost_price": calc_cost,
@@ -186,7 +224,6 @@ def process_invoice_items(raw_data):
         "date": raw_data.get("date", datetime.now().strftime("%Y/%m/%d")),
         "party": raw_data.get("party", "مورد نقدي"),
         "type": "purchase_invoice",
-        "printed_total": float(raw_data.get("printed_total", 0) or sum(x["total"] for x in processed)),
         "items": processed
     }
 
@@ -208,87 +245,10 @@ def save_to_apps_script_direct(invoice_data, img_bytes):
     except Exception as e:
         return False, str(e)
 
-# ==========================================
-# استدعاء الذكاء الاصطناعي مع المطابقة الصوتية للعملاء
-# ==========================================
-def generate_ai_reply(prompt):
-    load_inventory_metadata()
-    inv_text = INVENTORY_CACHE.get("text", "")
-    
-    sys_prompt = f"""أنت المساعد الذكي لمحل «سوق الزينة» لأسماك الزينة ومستلزمات الأحواض والحيوانات الأليفة.
-أسلوبك: ودود، لبق، مختصر، وتتحدث بالعربية الفصحى المبسطة.
-
-قواعد الأسماء والتعريب الصوتي الصارمة:
-1. المنتجات في جدول المخزون مسجلة بأسماء رسمية وبعضها بأسماء إنجليزية (مثل: Doodzy, CEZAR, SOBO, WP-1000F, Josera, Me-O).
-2. العملاء يكتبون في واتساب بالنطق الصوتي العربي فقط (مثل: "دودزي", "سيزار", "سوبو", "جوسيرا", "مياو", "دراي كنز", إلخ).
-3. واجبك مطابقة كلمة العميل العربية فوراً مع الصنف الإنجليزي أو المعرب الموجود في المخزون (مثال: العميل يسأل عن "دودزي" -> يطابق فوراً "Doodzy Cat").
-4. في ردك على العميل: اكتب اسم الصنف بالعربية دائماً وبنطقه الصوتي المألوف، ويمكنك وضع الاسم الإنجليزي بين قوسين للتوضيح، مثل:
-   - "طعام قطط دودزي (Doodzy)"
-   - "دراي كلاب سيزار (CEZAR)"
-   - "فلتر باور هيد سوبو (SOBO)"
-   ممنوع مخاطبة العميل بمصطلحات إنجليزية مجردة أو جافة دون تعريبها.
-5. اذكر السعر وحالة التوفر، ولا تعرض أي صنف غير متوفر.
-6. إذا كان للصنف رابط صورة في الجدول، ضع في نهاية ردك: [IMAGE: الرابط]
-
-قائمة المخزون الحالية:
-{inv_text}"""
-
-    # محاولة Groq السريعة
-    if GROQ_API_KEY:
-        for m in ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]:
-            try:
-                url = "https://api.groq.com/openai/v1/chat/completions"
-                payload = json.dumps({
-                    "model": m,
-                    "messages": [
-                        {"role": "system", "content": sys_prompt},
-                        {"role": "user", "content": prompt}
-                    ],
-                    "temperature": 0.2,
-                    "max_tokens": 800
-                }).encode("utf-8")
-                req = Request(url, data=payload, headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"})
-                with urlopen(req, timeout=7) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    return data["choices"][0]["message"]["content"].strip()
-            except Exception:
-                continue
-
-    # بديل Gemini
-    if GEMINI_API_KEY:
-        for model in ["gemini-3.5-flash-lite", "gemini-3.5-flash"]:
-            try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
-                payload = json.dumps({
-                    "contents": [{"parts": [{"text": f"{sys_prompt}\n\nرسالة العميل: {prompt}"}]}],
-                    "generationConfig": {"temperature": 0.2, "maxOutputTokens": 800}
-                }).encode("utf-8")
-                req = Request(url, data=payload, headers={"Content-Type": "application/json"})
-                with urlopen(req, timeout=9) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    res_parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                    return "".join([p.get("text", "") for p in res_parts if not p.get("thought")]).strip()
-            except Exception:
-                continue
-
-    return f"أهلاً بك في محل سوق الزينة 🐠 يسعدنا تواصلك مع إدارة المحل مباشرة: https://wa.me/{MAIN_SHOP_WHATSAPP}"
-
-# ==========================================
-# دوال إرسال واستقبال رسائل واتساب
-# ==========================================
 def send_whatsapp_text(to_number, text):
     url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
     payload = json.dumps({"messaging_product": "whatsapp", "to": to_number, "type": "text", "text": {"body": text[:4000]}}).encode("utf-8")
     req = Request(url, data=payload, headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}", "Content-Type": "application/json"})
-    try:
-        with urlopen(req, timeout=10) as resp: return True
-    except Exception: return False
-
-def send_whatsapp_image(to_number, image_url, caption=""):
-    url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
-    data_dict = {"messaging_product": "whatsapp", "recipient_type": "individual", "to": to_number, "type": "image", "image": {"link": image_url}}
-    if caption: data_dict["image"]["caption"] = caption[:1000]
-    req = Request(url, data=json.dumps(data_dict).encode("utf-8"), headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}", "Content-Type": "application/json"})
     try:
         with urlopen(req, timeout=10) as resp: return True
     except Exception: return False
@@ -302,6 +262,25 @@ def download_whatsapp_image(media_id):
         with urlopen(img_req, timeout=12) as img_resp:
             return img_resp.read(), media_info.get("mime_type", "image/jpeg")
     except Exception: return None, None
+
+def generate_ai_reply(prompt):
+    fetch_fresh_inventory(force=False)
+    inv_text = INVENTORY_CACHE.get("text", "")
+    sys_prompt = f"""أنت المساعد الذكي لمحل «سوق الزينة» لأسماك الزينة ومستلزمات الأحواض والحيوانات الأليفة.
+أسلوبك: ودود، لبق، ومباشر.
+طابق دائماً طلب العميل العربي مع مسميات المخزون والأسماء البديلة واذكر السعر وحالة التوفر.
+إذا كان للصنف رابط صورة، ضع في نهاية الرد: [IMAGE: الرابط]
+قائمة المخزون الحالية:
+{inv_text}"""
+    if GROQ_API_KEY:
+        try:
+            req = Request("https://api.groq.com/openai/v1/chat/completions",
+                          data=json.dumps({"model": "llama-3.3-70b-versatile", "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": prompt}], "temperature": 0.2, "max_tokens": 800}).encode("utf-8"),
+                          headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"})
+            with urlopen(req, timeout=7) as resp:
+                return json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"].strip()
+        except Exception: pass
+    return f"أهلاً بك في محل سوق الزينة 🐠 يسعدنا تواصلك مع إدارة المحل مباشرة: https://wa.me/{MAIN_SHOP_WHATSAPP}"
 
 # ==========================================
 # موجه Vercel
@@ -328,43 +307,41 @@ def catch_all(path):
                     msg_type = msg.get("type")
                     is_admin = (sender.endswith(ADMIN_PHONE[-9:]) or sender.endswith(MAIN_SHOP_WHATSAPP[-9:]))
 
-                    # 1. إرسال صورة فاتورة من المدير -> ترحيل فوري للشيت
                     if msg_type == "image" and is_admin:
                         media_id = msg.get("image", {}).get("id")
                         img_bytes, img_mime = download_whatsapp_image(media_id) if media_id else (None, None)
                         if img_bytes:
-                            send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة والتعريب الصوتي للأصناف وأرشفة الصورة للشيت...")
+                            send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة ومطابقتها مع أصناف المحل والأسماء البديلة...")
                             raw_data = parse_invoice_image(img_bytes, img_mime)
                             if raw_data and raw_data.get("items"):
                                 inv_processed = process_invoice_items(raw_data)
                                 ok, res = save_to_apps_script_direct(inv_processed, img_bytes)
                                 if ok:
                                     calc_total = sum(float(x["total"]) for x in inv_processed["items"])
-                                    report = f"✅ *تم ترحيل الفاتورة للشيت وأرشفة صورتها بنجاح!*\n"
+                                    report = f"✅ *تم تسجيل الفاتورة بالمسميات المعتمدة بنجاح!*\n"
                                     report += f"🏢 المورد: {inv_processed['party']} | 💰 الإجمالي: {calc_total:.2f} ج\n"
-                                    report += f"📦 عدد البنود: {len(inv_processed['items'])} صنف معرّب صوتياً\n"
                                     report += "──────────────────\n"
-                                    report += "💡 *تنبيه التعلّم الذاتي:*\nتم حفظ الأسماء البديلة بالعربية والإنجليزية تلقائياً؛ ويمكنك مراجعة وتعديل أي صنف في الشيت وسيتعلم النظام تعديلاتك فوراً!"
+                                    report += "*البنود المسجلة بالمخزن:*\n"
+                                    for idx, it in enumerate(inv_processed["items"], 1):
+                                        report += f"{idx}. {it['name']} ({it['qty']} {it['unit']})\n"
+                                    report += "──────────────────\n"
+                                    report += "💡 أي تعديل تدخله يدوياً في الشيت يتم حفظه في قاموس التعلّم الذاتي فوراً."
                                     send_whatsapp_text(sender, report)
                                 else:
-                                    send_whatsapp_text(sender, f"❌ حدث خطأ أثناء الترحيل للشيت: {res}")
+                                    send_whatsapp_text(sender, f"❌ خطأ أثناء الحفظ: {res}")
                             else:
-                                send_whatsapp_text(sender, "تعذر استخراج بيانات الفاتورة بوضوح. يرجى إعادة تصويرها.")
+                                send_whatsapp_text(sender, "تعذر قراءة بيانات الفاتورة بوضوح.")
                         continue
 
-                    # 2. رسائل واستفسارات العملاء
                     if msg_type == "text":
                         user_text = msg.get("text", {}).get("body", "").strip()
-                        raw_reply = generate_ai_reply(user_text)
-                        
-                        clean_reply = re.sub(r'\[IMAGE:\s*[^\s\]]+\]', '', raw_reply).strip()
-                        send_whatsapp_text(sender, clean_reply or raw_reply)
-
-                        image_tags = re.findall(r'\[IMAGE:\s*([^\s\]]+)\]', raw_reply)
-                        for r_img in image_tags[:2]:
-                            match = re.search(r'[-\w]{25,}', r_img)
-                            if match:
-                                send_whatsapp_image(sender, f"https://lh3.googleusercontent.com/d/{match.group(0)}")
+                        reply = generate_ai_reply(user_text)
+                        clean_reply = re.sub(r'\[IMAGE:\s*[^\s\]]+\]', '', reply).strip()
+                        send_whatsapp_text(sender, clean_reply or reply)
+                        for r_img in re.findall(r'\[IMAGE:\s*([^\s\]]+)\]', reply)[:2]:
+                            m = re.search(r'[-\w]{25,}', r_img)
+                            if m:
+                                send_whatsapp_text(sender, f"https://lh3.googleusercontent.com/d/{m.group(0)}")
 
     except Exception as e:
         print("WEBHOOK_ERROR:", repr(e), flush=True)
