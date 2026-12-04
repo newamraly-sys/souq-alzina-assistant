@@ -28,7 +28,7 @@ ADMIN_PHONE = os.environ.get("ADMIN_PHONE", "201063512728")
 
 PROCESSED_IDS = set()
 INVENTORY_CACHE = {"ts": 0, "text": "", "items_catalog": []}
-ACTIVE_VISION_MODELS = []
+ACTIVE_GEMINI_MODELS = []
 
 # محددات النوع والنكهات
 SPECIES_CATS = ["قطط", "قط", "قطة", "cat", "cats", "kitten", "كيتن"]
@@ -167,7 +167,7 @@ def fetch_fresh_inventory(force=False):
         return INVENTORY_CACHE["items_catalog"]
 
 def infer_species_by_brand_price(brand_name, incoming_cost_per_kg, catalog_items):
-    """استنتاج نوع الدراي بناءً على الفارق السعري النسبي لنفس الماركة"""
+    """استنتاج نوع الدراي (قطط أم كلاب) بناءً على الفارق السعري داخل نفس الشركة"""
     if not brand_name or incoming_cost_per_kg <= 0:
         return None
 
@@ -186,70 +186,47 @@ def infer_species_by_brand_price(brand_name, incoming_cost_per_kg, catalog_items
 
         variance = (incoming_cost_per_kg - base_cost) / base_cost
 
+        # إذا كان المسجل قطط والوارد أرخص بنسبة تتجاوز 25% -> كلاب
         if is_cat and variance < -0.25:
             return "طعام كلاب"
+        # إذا كان المسجل كلاب والوارد أغلى بنسبة تتجاوز 30% -> قطط
         if is_dog and variance > 0.30:
             return "طعام قطط"
+        # إذا كان السعر متقارباً في حدود 20% -> نفس الفئة
         if abs(variance) <= 0.20:
             return "طعام قطط" if is_cat else ("طعام كلاب" if is_dog else None)
 
     return None
 
-# ==============================================================
-# اكتشاف موديلات الرؤية المتعددة فقط (واستبعاد موديلات النصوص Lite)
-# ==============================================================
-def discover_active_gemini_vision_models():
-    global ACTIVE_VISION_MODELS
-    if ACTIVE_VISION_MODELS:
-        return ACTIVE_VISION_MODELS
+def discover_active_gemini_models():
+    global ACTIVE_GEMINI_MODELS
+    if ACTIVE_GEMINI_MODELS:
+        return ACTIVE_GEMINI_MODELS
     try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
         req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urlopen(req, timeout=8) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            
-            vision_models = []
+            available = []
             for m in data.get("models", []):
                 methods = m.get("supportedGenerationMethods", [])
-                if "generateContent" not in methods:
-                    continue
-                
-                name = m.get("name", "").replace("models/", "").strip()
-                name_lower = name.lower()
-                
-                # استبعاد الموديلات النصية وموديلات Lite التي لا تدعم الصور قطعياً
-                if any(skip in name_lower for skip in ["lite", "embedding", "text", "aqa", "tts", "imagen"]):
-                    continue
-                
-                # التحقق من دعم الصور إذا توفر الحقل في رد API
-                input_mods = [str(x).upper() for x in m.get("supportedInputModalities", [])]
-                if input_mods and "IMAGE" not in input_mods:
-                    continue
-                
-                vision_models.append(name)
+                if "generateContent" in methods:
+                    available.append(m.get("name", "").replace("models/", ""))
             
-            # ترتيب الموديلات: إعطاء الأولوية لموديلات الفلاش وموديلات الجيل الثالث والثاني
-            def sort_rank(m_name):
-                mn = m_name.lower()
-                score = 0
-                if "flash" in mn: score += 10
-                if "3.8" in mn or "3.5" in mn: score += 5
-                elif "2.5" in mn or "2.0" in mn: score += 3
-                if "pro" in mn: score += 1
-                return score
-
-            vision_models.sort(key=sort_rank, reverse=True)
+            priority = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-2.0-flash"]
+            sorted_models = [p for p in priority if p in available]
+            for a in available:
+                if a not in sorted_models and "flash" in a.lower():
+                    sorted_models.append(a)
             
-            fallback = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
-            ACTIVE_VISION_MODELS = vision_models if vision_models else fallback
-            print("ACTIVE_VISION_MODELS:", ACTIVE_VISION_MODELS, flush=True)
-            return ACTIVE_VISION_MODELS
+            ACTIVE_GEMINI_MODELS = sorted_models if sorted_models else ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+            return ACTIVE_GEMINI_MODELS
     except Exception as e:
         print("DISCOVER_MODELS_ERR:", repr(e), flush=True)
-        return ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+        return ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash"]
 
 # ==============================================================
-# القراءة البصرية المباشرة للفاتورة بموديلات الرؤية المعتمدة
+# القراءة البصرية المباشرة للفاتورة
 # ==============================================================
 def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
     b64 = base64.b64encode(img_bytes).decode("utf-8")
@@ -283,7 +260,7 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
         "generationConfig": {"temperature": 0.0, "maxOutputTokens": 3000, "responseMimeType": "application/json"}
     }).encode("utf-8")
 
-    models_to_try = discover_active_gemini_vision_models()
+    models_to_try = discover_active_gemini_models()
     last_err = ""
 
     for model in models_to_try:
@@ -311,16 +288,16 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
                     return parsed_res, ""
         except HTTPError as he:
             err_body = he.read().decode("utf-8", errors="ignore")
-            last_err = f"[{model}] HTTP {he.code}: {err_body[:100]}"
+            last_err = f"HTTP {he.code}: {err_body[:120]}"
             print(f"API_ERR ({model}):", last_err, flush=True)
         except Exception as e:
-            last_err = f"[{model}] {repr(e)[:100]}"
+            last_err = repr(e)
             print(f"PARSER_ERR ({model}):", last_err, flush=True)
 
     return None, last_err
 
 # ==============================================================
-# معالجة البنود المحاسبية وتطبيق القواعد الصارمة
+# معالجة البنود وتطبيق قواعد التمايز السعري النسبي
 # ==============================================================
 def process_invoice_items(raw_data):
     catalog = fetch_fresh_inventory(force=True)
@@ -336,6 +313,7 @@ def process_invoice_items(raw_data):
         weight_kg = float(it.get("detected_weight_kg", 0) or 0)
         cat = it.get("category", "معدات أحواض")
 
+        # 1. استخراج الواط للأجهزة
         if detected_wattage <= 0:
             detected_wattage = extract_wattage_from_text(raw_name) or extract_wattage_from_text(supplier_code)
 
@@ -351,9 +329,11 @@ def process_invoice_items(raw_data):
             if not re.search(r'\d+\s*(?:واط|w)', clean_name.lower()):
                 clean_name = f"{clean_name} {int(detected_wattage)} واط"
 
+        # 2. رمل القطط الافتراضي (5 لتر)
         if ("رمل" in clean_name or "رمل" in cat) and not re.search(r'\d+\s*(?:لتر|كيلو|كجم|l)', clean_name.lower()):
             clean_name = f"{clean_name} 5 لتر"
 
+        # 3. حساب تكلفة الكيلو والوحدة للشكائر الكبيرة
         if weight_kg >= 10:
             final_unit = "كجم"
             calc_qty = raw_qty * weight_kg
@@ -365,6 +345,7 @@ def process_invoice_items(raw_data):
             calc_cost = raw_price
             cost_per_kg = calc_cost / (weight_kg if weight_kg > 0 else 1)
 
+        # 4. الاستنتاج النسبي لنوع الدراي (قطط أم كلاب) داخل نفس الماركة
         brand = extract_brand(clean_name)
         has_explicit_cat = any(k in clean_name for k in SPECIES_CATS)
         has_explicit_dog = any(k in clean_name for k in SPECIES_DOGS)
@@ -378,6 +359,7 @@ def process_invoice_items(raw_data):
                 elif inferred_cat == "طعام كلاب" and "كلاب" not in clean_name:
                     clean_name = f"طعام كلاب {clean_name}"
 
+        # 5. مطابقة الكتالوج
         final_name = None
         norm_clean = normalize_ar(clean_name)
         norm_code = normalize_ar(supplier_code)
@@ -505,7 +487,7 @@ def catch_all(path):
                         media_id = msg.get("image", {}).get("id")
                         img_bytes, img_mime = download_whatsapp_image(media_id) if media_id else (None, None)
                         if img_bytes:
-                            send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة عبر محرك الرؤية المتعددة وتدقيق الأصناف...")
+                            send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة عبر محرك الاستنتاج النسبي وعزل الماركات...")
                             raw_data, err_details = parse_invoice_image(img_bytes, img_mime)
                             if raw_data and raw_data.get("items"):
                                 inv_processed = process_invoice_items(raw_data)
@@ -520,12 +502,12 @@ def catch_all(path):
                                         code_txt = f" [{it['supplier_code']}]" if it.get("supplier_code") else ""
                                         report += f"{idx}. [{it['category']}] {it['name']}{code_txt} — {it['qty']} {it['unit']} (تكلفة: {it['cost_price']:.2f} ج)\n"
                                     report += "──────────────────\n"
-                                    report += "💡 عُزلت الموديلات النصية واستُخدم موديل الرؤية المتعددة بنجاح."
+                                    report += "💡 طُبق الاستنتاج النسبي للماركة والواط تلقائياً."
                                     send_whatsapp_text(sender, report)
                                 else:
                                     send_whatsapp_text(sender, f"❌ حدث خطأ أثناء الترحيل: {res}")
                             else:
-                                err_msg = f" (التفاصيل: {err_details})" if err_details else ""
+                                err_msg = f" (السبب التقني: {err_details})" if err_details else ""
                                 send_whatsapp_text(sender, f"تعذر قراءة بيانات الفاتورة بوضوح{err_msg}.")
                         continue
 
