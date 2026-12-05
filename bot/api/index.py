@@ -413,21 +413,79 @@ def download_whatsapp_image(media_id):
             return img_resp.read(), media_info.get("mime_type", "image/jpeg")
     except Exception: return None, None
 
-def generate_ai_reply(prompt):
-    fetch_fresh_inventory(force=False)
-    inv_text = INVENTORY_CACHE.get("text", "")
-    sys_prompt = f"""أنت المساعد الذكي لمحل «سوق الزينة» لأسماك الزينة والحيوانات الأليفة.
-أسلوبك: ودود، لبق، ومباشر. أجب من واقع قائمة المخزون الحالية:
-{inv_text}"""
-    if GROQ_API_KEY:
+import concurrent.futures
+
+# نماذج النصوص السريعة مرتبة حسب الأولوية
+TEXT_FALLBACK_MODELS = [
+    ("groq", "llama-3.3-70b-versatile"),
+    ("groq", "llama-3.1-8b-instant"),
+    ("gemini", "gemini-2.0-flash"),
+    ("gemini", "gemini-3.8-flash")
+]
+
+def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
+    kb = select_relevant_knowledge(
+        prompt + (" صورة تشخيص" if img_bytes else ""),
+        max_chars=3500
+    )
+    sys_prompt = build_system_prompt(kb)
+
+    # إذا كانت الرسالة تتضمن صورة (فاتورة أو تشخيص)، نستخدم نماذج الرؤية حصراً
+    if img_bytes:
+        vision_models = ["gemini-2.0-flash", "gemini-3.8-flash"]
+        for vm in vision_models:
+            try:
+                parts = [
+                    types.Part.from_text(text=prompt),
+                    types.Part.from_bytes(data=img_bytes, mime_type=img_mime or "image/jpeg")
+                ]
+                resp = gemini_client.models.generate_content(
+                    model=vm,
+                    contents=[types.Content(role="user", parts=parts)],
+                    config=types.GenerateContentConfig(system_instruction=sys_prompt, temperature=0.2)
+                )
+                if resp.text:
+                    return resp.text.strip()
+            except Exception as e:
+                print(f"VISION_FAIL ({vm}):", repr(e), flush=True)
+                continue
+        return "تعذر تحليل الصورة حالياً، يسعدنا تواصلك مع إدارة المحل مباشرة."
+
+    # مسار الاستفسارات النصية: تجربة سريعة بمهلة قصيرة لكل محاولة
+    for provider, model_name in TEXT_FALLBACK_MODELS:
         try:
-            req = Request("https://api.groq.com/openai/v1/chat/completions",
-                          data=json.dumps({"model": "llama-3.3-70b-versatile", "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": prompt}], "temperature": 0.3, "max_tokens": 800}).encode("utf-8"),
-                          headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"})
-            with urlopen(req, timeout=7) as resp:
-                return json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"].strip()
-        except Exception: pass
-    return f"أهلاً بك في محل سوق الزينة 🐠 يسعدنا تواصلك مع إدارة المحل مباشرة: https://wa.me/{MAIN_SHOP_WHATSAPP}"
+            if provider == "groq" and groq_client:
+                resp = groq_client.chat.completions.create(
+                    model=model_name,
+                    messages=[
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": prompt}
+                    ],
+                    temperature=0.3,
+                    max_tokens=600,
+                    timeout=4.0  # لا ينتظر أكثر من 4 ثوانٍ لكل محاولة
+                )
+                if resp.choices and resp.choices[0].message.content:
+                    return resp.choices[0].message.content.strip()
+
+            elif provider == "gemini" and gemini_client:
+                resp = gemini_client.models.generate_content(
+                    model=model_name,
+                    contents=[types.Content(role="user", parts=[types.Part.from_text(text=prompt)])],
+                    config=types.GenerateContentConfig(system_instruction=sys_prompt, temperature=0.3)
+                )
+                if resp.text:
+                    return resp.text.strip()
+        except Exception as err:
+            print(f"PROVIDER_ERROR ({provider}/{model_name}):", repr(err), flush=True)
+            continue
+
+    # خط أمان أخير: فحص مبدئي في جدول المخزون قبل إرسال رابط الإدارة
+    direct_match = search_catalog_fallback(prompt)
+    if direct_match:
+        return direct_match
+
+    return f"أهلاً بك في محل سوق الزينة 🐠\nيسعدنا تواصلك مع إدارة المحل مباشرة:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}"
 
 # ==========================================
 # موجه Vercel
