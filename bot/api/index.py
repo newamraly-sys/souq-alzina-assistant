@@ -7,7 +7,6 @@ import time
 import base64
 from datetime import datetime, timezone, timedelta
 from urllib.request import urlopen, Request
-from urllib.error import HTTPError
 from flask import Flask, request, jsonify
 from pypdf import PdfReader
 from groq import Groq
@@ -29,13 +28,12 @@ ORDER_WEBHOOK_URL = os.environ.get("ORDER_WEBHOOK_URL", "")
 MAIN_SHOP_WHATSAPP = os.environ.get("MAIN_SHOP_WHATSAPP", "201063512728")
 ADMIN_PHONE = os.environ.get("ADMIN_PHONE", "201063512728")
 
-# تهيئة عملاء الذكاء الاصطناعي
 groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-# حصر نماذج الرؤية المجانية الداعمة للصور حصراً (يُمنع استخدام نماذج lite للصور)
-VISION_MODELS = ["gemini-2.0-flash"]
-TEXT_FALLBACK_MODELS = ["gemini-2.0-flash"]
+# النماذج المعتمدة للرؤية والنصوص (gemini-3.8-flash يعمل مجاناً ويدعم الصور)
+VISION_MODELS = ["gemini-3.8-flash"]
+TEXT_FALLBACK_MODELS = ["gemini-3.8-flash"]
 
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 PROCESSED_IDS = set()
@@ -301,7 +299,7 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
                 print(f"GROQ_FAIL ({m}):", repr(e), flush=True)
                 continue
 
-    # 2. خط الدفاع الثاني: محرك Gemini المجاني (gemini-2.0-flash حصراً للصور)
+    # 2. خط الدفاع الثاني: محرك Gemini المجاني (gemini-3.8-flash المعتمد لحسابك)
     if gemini_client:
         candidate_models = VISION_MODELS if img_bytes else TEXT_FALLBACK_MODELS
         for m in candidate_models:
@@ -337,7 +335,7 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
 # 5. محرك فحص الفواتير المجاني للمدير (ADMIN OCR)
 # ==========================================
 def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
-    """قراءة وتحليل الفواتير بدقة مجاناً عبر نموذج الرؤية gemini-2.0-flash فقط"""
+    """قراءة وتحليل الفواتير بدقة مجاناً عبر نموذج الرؤية gemini-3.8-flash المعتمد فقط"""
     if not gemini_client:
         return None, "مفتاح GEMINI_API_KEY غير مضبوط بالسيرفر."
 
@@ -569,11 +567,11 @@ def run_self_diagnostics():
     if gemini_client:
         try:
             resp = gemini_client.models.generate_content(
-                model="gemini-2.0-flash",
+                model="gemini-3.8-flash",
                 contents="ping",
                 config=types.GenerateContentConfig(max_output_tokens=5)
             )
-            report.append(f"✅ *محرك Gemini المجاني:* يعمل بنجاح (gemini-2.0-flash).")
+            report.append(f"✅ *محرك Gemini المجاني:* يعمل بنجاح (gemini-3.8-flash).")
         except Exception as e:
             report.append(f"⚠️ *محرك Gemini المجاني:* تعثر ({str(e)[:50]}).")
     else:
