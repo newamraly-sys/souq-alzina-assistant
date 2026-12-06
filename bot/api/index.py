@@ -398,6 +398,15 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
                 types.Part.from_text(text=prompt),
                 types.Part.from_bytes(data=img_bytes, mime_type=img_mime or "image/jpeg")
             ]
+            response = gemini_client.models.generate_content(
+    model="gemini-2.5-flash",
+    contents=chat_contents,
+    config=types.GenerateContentConfig(
+        system_instruction=system_prompt,
+        temperature=0.2,
+        tools=[{"google_search": {}}]  # تفعيل البحث الحي في الويب لفهم السوق والعلم
+    )
+)
             resp = gemini_client.models.generate_content(
                 model=model_name,
                 contents=[types.Content(role="user", parts=parts)],
