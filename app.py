@@ -794,30 +794,46 @@ def token_forms(token):
 
 
 
-    def matches_keyword(keyword):
+    
+def matches_keyword(keyword):
+    """
+    التحقق من وجود كلمة مفتاحية أو عبارة داخل السؤال،
+    مع مراعاة صور الكلمات العربية الناتجة عن token_forms.
+    """
 
-        keyword_tokens = normalize(keyword).split()
+    keyword_tokens = normalize(keyword).split()
 
-        if not keyword_tokens:
-            return False
-
-        size = len(keyword_tokens)
-
-        # البحث عن كلمة مفردة أو عبارة كاملة
-        for start in range(len(query_tokens) - size + 1):
-
-            matched = True
-
-            for index, keyword_token in enumerate(keyword_tokens):
-
-                if keyword_token not in query_forms[start + index]:
-                    matched = False
-                    break
-
-            if matched:
-                return True
-
+    if not keyword_tokens or not query_forms:
         return False
+
+    # استخراج صور الكلمات المفتاحية أيضاً
+    keyword_forms = [
+        token_forms(token)
+        for token in keyword_tokens
+    ]
+
+    size = len(keyword_forms)
+
+    if size > len(query_forms):
+        return False
+
+    # البحث عن العبارة في مواقع متتابعة
+    for start in range(len(query_forms) - size + 1):
+
+        window = query_forms[start:start + size]
+
+        # يجب أن تتطابق كل كلمة مع موقعها
+        matched = all(
+            bool(query_word_forms & keyword_word_forms)
+            for query_word_forms, keyword_word_forms
+            in zip(window, keyword_forms)
+        )
+
+        if matched:
+            return True
+
+    return False
+
 
     categories = [
 
