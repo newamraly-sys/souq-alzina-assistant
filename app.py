@@ -215,8 +215,17 @@ ARABIC_DIGITS = str.maketrans(
 )
 
 
+from zoneinfo import ZoneInfo
+
+EGYPT_TIMEZONE = ZoneInfo("Africa/Cairo")
+
+
 def get_egypt_today():
-    return datetime.now(timezone(timedelta(hours=2))).date()
+    """
+    إرجاع تاريخ اليوم وفق التوقيت المحلي لمصر،
+    مع مراعاة التوقيت الصيفي والشتوي.
+    """
+    return datetime.now(EGYPT_TIMEZONE).date()
 
 def parse_price(raw_val):
     if not raw_val:
