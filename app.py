@@ -678,27 +678,62 @@ def classify_question(q_text):
     يحافظ على إرجاع تصنيف واحد من نوع str.
     """
 
-    def normalize(text):
-        text = unicodedata.normalize(
-            "NFKC",
-            str(text or "")
-        ).lower()
+  
+import re
+import unicodedata
 
-        # إزالة التشكيل والتطويل
-        text = re.sub(
-            r"[\u064B-\u065F\u0670\u0640]",
-            "",
-            text
-        )
 
-        # توحيد الألف والياء
-        text = re.sub(r"[أإآٱ]", "ا", text)
-        text = text.replace("ى", "ي")
+# توحيد الأرقام العربية والفارسية
+NORMALIZE_DIGITS = str.maketrans(
+    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
+    "01234567890123456789"
+)
 
-        # استبدال علامات الترقيم بمسافات
-        text = re.sub(r"[^\w]+", " ", text)
 
-        return " ".join(text.split())
+def normalize(text):
+    """
+    توحيد النصوص العربية لتحسين البحث والتصنيف.
+
+    يدعم:
+    - إزالة التشكيل والتطويل.
+    - توحيد أشكال الألف والياء.
+    - الأرقام العربية والفارسية.
+    - إزالة علامات الترقيم.
+    - توحيد المسافات.
+    """
+
+    if text is None:
+        return ""
+
+    # توحيد Unicode وتحويل الحروف اللاتينية
+    text = unicodedata.normalize(
+        "NFKC", str(text)
+    ).casefold()
+
+    # توحيد الأرقام
+    text = text.translate(NORMALIZE_DIGITS)
+
+    # إزالة التطويل
+    text = text.replace("ـ", "")
+
+    # حذف علامات التشكيل وعلامات Unicode المركبة
+    text = "".join(
+        char for char in text
+        if unicodedata.category(char) != "Mn"
+    )
+
+    # توحيد الألف
+    text = re.sub(r"[أإآٱ]", "ا", text)
+
+    # توحيد الألف المقصورة
+    text = text.replace("ى", "ي")
+
+    # استبدال علامات الترقيم والشرطة السفلية بمسافات
+    text = re.sub(r"[\W_]+", " ", text)
+
+    # توحيد المسافات
+    return " ".join(text.split())
+
 
     def token_forms(token):
         """
