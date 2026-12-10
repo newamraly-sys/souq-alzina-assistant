@@ -733,12 +733,13 @@ def normalize(text):
 
 
     
+
 def token_forms(token):
     """
-    إنشاء صور آمنة للكلمة العربية
-    للتعامل مع أداة التعريف وبعض الحروف الملحقة.
-
-    لا نحذف الحروف الأصلية من الكلمات عشوائياً.
+    إنشاء صور للكلمة العربية للتعامل مع:
+    - أداة التعريف.
+    - بعض حروف العطف والجر.
+    - تجنب حذف الحروف الأصلية من الكلمات.
     """
 
     token = normalize(token)
@@ -749,8 +750,15 @@ def token_forms(token):
     forms = {token}
     bases = {token}
 
-    # معالجة الواو والفاء عندما تسبقان
-    # أداة التعريف أو تركيباً معروفاً.
+    # كلمات تبدأ بحروف تشبه أدوات الربط
+    # لكنها كلمات أصلية لا ينبغي اختصارها.
+    exceptions = {
+        "كالسيوم",
+        "بالون",
+        "بالوعة"
+    }
+
+    # معالجة الواو والفاء الملحقتين
     for conjunction in ("و", "ف"):
 
         if token.startswith(conjunction) and len(token) > 3:
@@ -761,8 +769,11 @@ def token_forms(token):
                 forms.add(rest)
                 bases.add(rest)
 
-    # معالجة التراكيب الملحقة
+    # إزالة أدوات التعريف والجر المعروفة
     for current in bases:
+
+        if current in exceptions:
+            continue
 
         # بالسمك، كالسمك
         if current.startswith(("بال", "كال")):
@@ -780,6 +791,7 @@ def token_forms(token):
                 forms.add(current[2:])
 
     return forms
+
 
 
     def matches_keyword(keyword):
