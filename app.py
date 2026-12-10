@@ -601,8 +601,64 @@ def format_price(num):
         return "غير محدد"
 
 
+import re
+import unicodedata
+
+
 def is_offer_category(cat_name):
-    return any(w in cat_name for w in ["عروض", "عرض", "باقات", "توفير"])
+    """
+    تحديد ما إذا كان القسم خاصاً بالعروض أو الباقات.
+
+    يدعم اختلافات الكتابة العربية،
+    ويتجنب مطابقة الكلمات الموجودة داخل كلمات أخرى.
+    """
+
+    if not isinstance(cat_name, str) or not cat_name.strip():
+        return False
+
+    # توحيد النص العربي
+    text = unicodedata.normalize("NFKC", cat_name)
+
+    text = re.sub(
+        r"[\u064B-\u065F\u0670\u0640]",
+        "",
+        text
+    )
+
+    text = re.sub(r"[أإآ]", "ا", text)
+    text = text.replace("ى", "ي")
+
+    # استخراج الكلمات منفصلة
+    words = re.findall(r"[\w]+", text)
+
+    keywords = {
+        "عرض",
+        "عروض",
+        "باقه",
+        "باقات",
+        "توفير"
+    }
+
+    for word in words:
+
+        candidates = {word}
+
+        # التعامل مع حروف العطف والجر الملحقة
+        for prefix in ("و", "ف", "ب", "ل", "ك"):
+
+            if word.startswith(prefix) and len(word) > 2:
+                shortened = word[1:]
+                candidates.add(shortened)
+
+        # إزالة أداة التعريف
+        for candidate in list(candidates):
+            if candidate.startswith("ال") and len(candidate) > 3:
+                candidates.add(candidate[2:])
+
+        if candidates & keywords:
+            return True
+
+    return False
 
 def classify_question(q_text):
     q = q_text.lower()
