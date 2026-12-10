@@ -18,40 +18,102 @@ from google.genai import types
 WHATSAPP_NUMBER = "201063512728"
 WHATSAPP_URL = f"https://wa.me/{WHATSAPP_NUMBER}?text={quote('السلام عليكم ورحمة الله وبركاته، أرغب في الاستفسار من محل سوق الزينة')}"
 
+
+from pathlib import Path
+import streamlit as st
+
+
+# ==================================================
+# 1. تحديد مجلد التطبيق والعثور على الشعار
+# ==================================================
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
 def find_logo_path():
-    for fname in ("logo.png", "logo.jpg", "logo.jpeg", "203234.jpg"):
-        if os.path.isfile(fname):
-            return fname
+    """
+    البحث عن شعار المحل بجوار ملف app.py.
+    يحتفظ بأسماء ملفات الشعار المستخدمة حاليًا.
+    """
+
+    candidates = (
+        "logo.png",
+        "logo.jpg",
+        "logo.jpeg",
+        "203234.jpg",
+    )
+
+    for fname in candidates:
+        logo_file = BASE_DIR / fname
+
+        if logo_file.is_file():
+            return str(logo_file)
+
     return None
 
+
 LOGO_PATH = find_logo_path()
+
+
+# ==================================================
+# 2. إعداد صفحة Streamlit
+# ==================================================
 
 st.set_page_config(
     page_title="مساعد محل سوق الزينة الذكي",
     page_icon=LOGO_PATH if LOGO_PATH else "🐠",
-    layout="centered"
+    layout="centered",
 )
 
-st.markdown("""
+
+# ==================================================
+# 3. تنسيق الواجهة العربية
+# ==================================================
+
+CUSTOM_CSS = """
 <style>
-html, body, [class*="css"], .stApp, .stMarkdown, .stChatMessage, textarea, input, button, a, .stTabs {
+
+/* الاتجاه العام للواجهة */
+html,
+body,
+.stApp {
     direction: rtl !important;
     text-align: right !important;
 }
+
+/* منطقة المحتوى */
+[data-testid="stAppViewContainer"] {
+    direction: rtl !important;
+}
+
+[data-testid="stMarkdownContainer"] {
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+/* المحتوى العلوي */
 .block-container {
     padding-top: 2.5rem !important;
 }
+
+/* رأس المحل */
 .brand-header {
     text-align: center !important;
     margin-bottom: 0.8rem !important;
 }
+
+/* الشعار */
 .brand-logo {
     max-width: 155px;
+    max-height: 155px;
+    width: auto;
     height: auto;
+    object-fit: contain;
     display: block;
     margin: 0 auto 0.4rem auto;
-    mix-blend-mode: multiply;
 }
+
+/* اسم المحل */
 .brand-title {
     text-align: center !important;
     color: #0D2B4E !important;
@@ -59,49 +121,99 @@ html, body, [class*="css"], .stApp, .stMarkdown, .stChatMessage, textarea, input
     font-weight: 800 !important;
     margin: 0.2rem 0 !important;
 }
+
+/* الخط الفاصل */
 .brand-divider {
     width: 90px;
     height: 3px;
-    background: linear-gradient(90deg, #0D2B4E, #C59B27, #0D2B4E);
+    background: linear-gradient(
+        90deg,
+        #0D2B4E,
+        #C59B27,
+        #0D2B4E
+    );
     margin: 0.5rem auto 0.6rem auto;
     border-radius: 3px;
 }
+
+/* النص الفرعي */
 .subtitle {
     text-align: center !important;
     color: #475569 !important;
     font-size: 0.95rem !important;
     margin-bottom: 1rem !important;
 }
-.stButton > button, .stLinkButton > a {
+
+/* حقول الإدخال */
+input,
+textarea {
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+/* الأزرار وروابط الأزرار */
+.stButton > button,
+.stLinkButton > a {
     width: 100%;
     text-align: center !important;
     justify-content: center !important;
     border-radius: 10px !important;
     border: 1px solid #CBD5E1 !important;
 }
-.stButton > button:hover, .stLinkButton > a:hover {
+
+.stButton > button:hover,
+.stLinkButton > a:hover {
     border-color: #C59B27 !important;
 }
-div[data-testid="stMetricValue"], div[data-testid="stMetricLabel"] {
+
+/* الأرقام والمؤشرات */
+div[data-testid="stMetricValue"],
+div[data-testid="stMetricLabel"] {
     text-align: right !important;
 }
-.stMarkdown ul, .stMarkdown ol {
+
+/* القوائم */
+[data-testid="stMarkdownContainer"] ul,
+[data-testid="stMarkdownContainer"] ol {
     padding-right: 1.2rem !important;
     padding-left: 0 !important;
     margin-right: 0 !important;
     list-style-position: inside !important;
 }
-.stMarkdown li {
+
+[data-testid="stMarkdownContainer"] li {
     text-align: right !important;
     direction: rtl !important;
 }
-.stMarkdown li > p {
+
+[data-testid="stMarkdownContainer"] li > p {
     display: inline !important;
 }
-</style>
-""", unsafe_allow_html=True)
 
-ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+</style>
+"""
+
+
+# استخدام st.html في الإصدارات الحديثة،
+# مع الاحتفاظ بالتوافق مع الإصدارات القديمة.
+if hasattr(st, "html"):
+    st.html(CUSTOM_CSS)
+else:
+    st.markdown(
+        CUSTOM_CSS,
+        unsafe_allow_html=True
+    )
+
+
+# ==================================================
+# 4. دعم الأرقام العربية والفارسية
+# ==================================================
+
+ARABIC_DIGITS = str.maketrans(
+    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
+    "01234567890123456789"
+)
+
 
 def get_egypt_today():
     return datetime.now(timezone(timedelta(hours=2))).date()
