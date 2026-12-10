@@ -563,8 +563,43 @@ def parse_expiry_date(raw_val):
     )
 
 
+
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+
 def format_price(num):
-    return str(int(num)) if num == int(num) else f"{num:.2f}"
+    """
+    تنسيق السعر:
+    - الأعداد الصحيحة دون كسور.
+    - الأسعار العشرية بمنزلتين.
+    - التقريب المالي إلى منزلتين.
+    - القيم غير الصالحة تظهر كغير محددة.
+    """
+
+    if num is None or isinstance(num, bool):
+        return "غير محدد"
+
+    try:
+        value = Decimal(str(num).strip())
+
+        if not value.is_finite():
+            return "غير محدد"
+
+        # التقريب إلى منزلتين عشريتين
+        rounded = value.quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP
+        )
+
+        # حذف الكسور إذا أصبح السعر عددًا صحيحًا
+        if rounded == rounded.to_integral_value():
+            return str(int(rounded))
+
+        return format(rounded, ".2f")
+
+    except (InvalidOperation, ValueError, TypeError):
+        return "غير محدد"
+
 
 def is_offer_category(cat_name):
     return any(w in cat_name for w in ["عروض", "عرض", "باقات", "توفير"])
