@@ -1274,18 +1274,158 @@ def load_inventory_from_sheet(csv_url):
         return []
 
 
-def build_inventory_text(items, max_chars=3500):
-    if not items:
-        return "لا توجد قائمة أسعار محدثة حالياً؛ وجّه العميل للتواصل عبر زر الواتساب للسؤال عن السعر والتوفر."
-    lines = []
-    for it in items:
-        price_str = f"{format_price(it['price'])} جنيه" if it["price"] > 0 else (it["raw_price"] or "حسب الحجم")
-        note_str = f" ({it['notes']})" if it["notes"] else ""
-        exp_str = f" | ساري حتى: {it['expiry']}" if it["expiry"] else ""
-        lines.append(f"- [{it['category']}] {it['product']} | السعر: {price_str} | الحالة: {it['status']}{exp_str}{note_str}")
-    return "\n".join(lines)[:max_chars]
 
-@st.cache_resource
+import math
+
+
+def build_inventory_text(items, max_chars=3500):
+    """
+    تحويل قائمة المنتجات إلى نص منظم
+    لإرساله إلى نموذج الذكاء الاصطناعي.
+
+    يحافظ على سجلات المنتجات كاملة،
+    ولا يقطع السطور عند تجاوز الحد المسموح.
+    """
+
+    empty_message = (
+        "لا توجد قائمة أسعار محدثة حالياً؛ "
+        "وجّه العميل للتواصل عبر زر الواتساب "
+        "للسؤال عن السعر والتوفر."
+    )
+
+    if not items:
+        return empty_message[:max_chars]
+
+    # التحقق من حد الأحرف
+    try:
+        max_chars = int(max_chars)
+    except (ValueError, TypeError):
+        max_chars = 3500
+
+    if max_chars <= 0:
+        return ""
+
+    def clean_field(value, limit=200):
+        """تنظيف الحقول ومنع الأسطر غير المقصودة."""
+        text = str(value or "")
+        text = " ".join(text.split())
+        return text[:limit]
+
+    lines = []
+
+    for it in items:
+
+        if not isinstance(it, dict):
+            continue
+
+        product = clean_field(it.get("product"), 180)
+
+        if not product:
+            continue
+
+        category = clean_field(
+            it.get("category") or "عام",
+            60
+        )
+
+        status = clean_field(
+            it.get("status") or "غير محدد",
+            60
+        )
+
+        raw_price = clean_field(
+            it.get("raw_price"),
+            80
+        )
+
+        # التحقق من السعر الرقمي
+        try:
+            raw_number = it.get("price", 0)
+
+            price_num = (
+                0.0 if isinstance(raw_number, bool)
+                else float(raw_number)
+            )
+
+            if not math.isfinite(price_num):
+                price_num = 0.0
+
+        except (ValueError, TypeError, OverflowError):
+            price_num = 0.0
+
+        # تجهيز السعر
+        if price_num > 0:
+            price_str = f"{format_price(price_num)} جنيه"
+        else:
+            price_str = raw_price or "حسب الحجم"
+
+        # تجهيز تاريخ الصلاحية
+        expiry = clean_field(
+            it.get("expiry"),
+            20
+        )
+
+        exp_str = (
+            f" | ساري حتى: {expiry}"
+            if expiry else ""
+        )
+
+        # تجهيز الملاحظات
+        notes = clean_field(
+            it.get("notes"),
+            180
+        )
+
+        note_str = f" | ملاحظات: {notes}" if notes else ""
+
+        # إنشاء سجل كامل للمنتج
+        line = (
+            f"- [{category}] {product} "
+            f"| السعر: {price_str} "
+            f"| الحالة: {status}"
+            f"{exp_str}{note_str}"
+        )
+
+        lines.append(line)
+
+    if not lines:
+        return "لا توجد منتجات صالحة للعرض حالياً."
+
+    # إضافة المنتجات دون قطع السجل الواحد
+    selected_lines = []
+    used_chars = 0
+    truncated = False
+
+    notice = (
+        "\n\nتنبيه: القائمة جزئية، "
+        "وقد توجد منتجات أخرى لم تظهر في هذه النتيجة."
+    )
+
+    content_limit = max_chars - len(notice)
+
+    for line in lines:
+
+        additional_chars = len(line) + (
+            1 if selected_lines else 0
+        )
+
+        if used_chars + additional_chars > content_limit:
+            truncated = True
+            break
+
+        selected_lines.append(line)
+        used_chars += additional_chars
+
+    if not selected_lines:
+        return "توجد منتجات مسجلة، لكن تعذر عرض تفاصيلها ضمن حد النص."
+
+    result = "\n".join(selected_lines)
+
+    if truncated:
+        result += notice
+
+    return result
+
 def load_all_references():
     docs = {}
     ignored_files = {"requirements.txt", "readme.md"}
