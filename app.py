@@ -2282,35 +2282,82 @@ gemini_client = (
     if gemini_api_key else None
 )
 
+
 # === ترويسة الهوية البصرية والشعار ===
+
 logo_html = ""
+
 if LOGO_PATH:
     try:
-        with open(LOGO_PATH, "rb") as lf:
-            b64_logo = base64.b64encode(lf.read()).decode("utf-8")
-        logo_mime = "image/png" if LOGO_PATH.lower().endswith(".png") else "image/jpeg"
-        logo_html = f'<img src="data:{logo_mime};base64,{b64_logo}" class="brand-logo" alt="شعار سوق الزينة" />'
-    except Exception:
+        logo_path = str(LOGO_PATH).strip()
+        logo_ext = os.path.splitext(logo_path)[1].lower()
+
+        mime_types = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+        }
+
+        logo_mime = mime_types.get(logo_ext)
+
+        if logo_mime and os.path.isfile(logo_path):
+            with open(logo_path, "rb") as lf:
+                logo_data = lf.read()
+
+            if logo_data:
+                b64_logo = base64.b64encode(logo_data).decode("ascii")
+
+                logo_html = (
+                    f'<img src="data:{logo_mime};base64,{b64_logo}" '
+                    'class="brand-logo" alt="شعار سوق الزينة" />'
+                )
+
+    except (OSError, ValueError, TypeError):
         logo_html = ""
+
 
 st.markdown(f"""
 <div class="brand-header">
     {logo_html}
     <h1 class="brand-title">مساعد محل سوق الزينة الذكي</h1>
     <div class="brand-divider"></div>
-    <p class="subtitle">استشارات بالمحادثة والصور • العروض والمتوفر اليوم • حاسبة الأحواض • فحص التوافق</p>
+    <p class="subtitle">
+        استشارات بالمحادثة والصور • العروض والمتوفر اليوم •
+        حاسبة الأحواض • فحص التوافق
+    </p>
 </div>
 """, unsafe_allow_html=True)
 
+
+# === الأزرار العلوية ===
+
 top_col1, top_col2 = st.columns(2)
+
 with top_col1:
-    st.link_button("💬 تواصل معنا عبر واتساب", WHATSAPP_URL, use_container_width=True)
+    st.link_button(
+        "💬 تواصل معنا عبر واتساب",
+        WHATSAPP_URL,
+        use_container_width=True
+    )
+
 with top_col2:
-    if st.button("🔄 محادثة جديدة", use_container_width=True):
+    if st.button(
+        "🔄 محادثة جديدة",
+        use_container_width=True,
+        key="new_conversation_button"
+    ):
         st.session_state.messages = []
         st.session_state.selected_example = None
-        st.session_state.uploader_key = st.session_state.get("uploader_key", 0) + 1
+
+        st.session_state.uploader_key = (
+            st.session_state.get("uploader_key", 0) + 1
+        )
+
         st.rerun()
+
+
+# === تبويبات التطبيق ===
 
 tab_chat, tab_shop, tab_calc, tab_compat = st.tabs([
     "💬 المحادثة والصور",
@@ -2318,6 +2365,7 @@ tab_chat, tab_shop, tab_calc, tab_compat = st.tabs([
     "🧮 حاسبة الحوض",
     "🐠 فحص التوافق"
 ])
+
 
 # ==========================================
 # التبويب 1: المحادثة والتشخيص بالصور
