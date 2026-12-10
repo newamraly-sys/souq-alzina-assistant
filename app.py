@@ -660,23 +660,225 @@ def is_offer_category(cat_name):
 
     return False
 
+
+import re
+import unicodedata
+
+
 def classify_question(q_text):
-    q = q_text.lower()
-    categories = [
-        ("الأسعار والعروض", ["سعر", "أسعار", "بكام", "بكم", "عرض", "عروض", "متوفر", "توصيل", "شراء", "موجود"]),
-        ("أمراض وعلاج", ["مرض", "أمراض", "علاج", "نقط", "تعفن", "فطريات", "استسقاء", "مثانة", "مات", "خمول", "تعبان", "صورة", "تشخيص"]),
-        ("توافق الأسماك", ["توافق", "ينفع", "مع بعض", "في نفس الحوض", "يأكل", "يضرب", "شراسة"]),
-        ("تأسيس وفلترة ومياه", ["فلتر", "ميديا", "نيتروجين", "أمونيا", "كلور", "تغيير", "سخان", "حوض جديد", "تأسيس", "كهرباء", "انقطاع"]),
-        ("نباتات وطحالب", ["نبات", "مزروع", "طحالب", "طحلب", "إضاءة", "سماد", "تربة", "عكر", "أخضر"]),
-        ("تغذية وتفريخ", ["أكل", "طعام", "تغذية", "تفريخ", "تزاوج", "بيض", "ولادة", "حامل", "زريعة"]),
-        ("جمبري وقواقع", ["جمبري", "روبيان", "شريمب", "قواقع", "حلزون"]),
-        ("مياه مالحة", ["مالح", "بحري", "شعاب", "مرجان", "نيمو", "ملوحة", "سكيمر"]),
-        ("قطط وطيور وسلاحف", ["قط", "قطة", "كلب", "طائر", "طيور", "بادجي", "كوكتيل", "كناري", "سلحفاة", "سلاحف", "تطعيم"]),
+    """
+    تصنيف استفسارات العملاء إلى أقسام محددة.
+
+    يدعم:
+    - توحيد الكتابة العربية.
+    - الأرقام والنصوص المختلطة.
+    - الكلمات المفردة والعبارات.
+    - تجنب مطابقة أجزاء الكلمات غير المقصودة.
+
+    يحافظ على إرجاع تصنيف واحد من نوع str.
+    """
+
+    def normalize(text):
+        text = unicodedata.normalize(
+            "NFKC",
+            str(text or "")
+        ).lower()
+
+        # إزالة التشكيل والتطويل
+        text = re.sub(
+            r"[\u064B-\u065F\u0670\u0640]",
+            "",
+            text
+        )
+
+        # توحيد الألف والياء
+        text = re.sub(r"[أإآٱ]", "ا", text)
+        text = text.replace("ى", "ي")
+
+        # استبدال علامات الترقيم بمسافات
+        text = re.sub(r"[^\w]+", " ", text)
+
+        return " ".join(text.split())
+
+    def token_forms(token):
+        """
+        إنشاء صور للكلمة للتعامل مع بعض
+        حروف العطف والجر وأداة التعريف.
+        """
+        forms = {token}
+        pending = [token]
+
+        while pending:
+
+            current = pending.pop()
+
+            prefixes = ("و", "ف", "ب", "ل", "ك")
+
+            if len(current) > 3:
+
+                for prefix in prefixes:
+
+                    if current.startswith(prefix):
+
+                        new_token = current[1:]
+
+                        if new_token and new_token not in forms:
+                            forms.add(new_token)
+                            pending.append(new_token)
+
+            if current.startswith("ال") and len(current) > 4:
+
+                new_token = current[2:]
+
+                if new_token not in forms:
+                    forms.add(new_token)
+                    pending.append(new_token)
+
+        return forms
+
+    # تجهيز السؤال
+    normalized_query = normalize(q_text)
+
+    if not normalized_query:
+        return "استفسار عام"
+
+    query_tokens = normalized_query.split()
+
+    query_forms = [
+        token_forms(token)
+        for token in query_tokens
     ]
-    for cat_name, keywords in categories:
-        if any(w in q for w in keywords):
-            return cat_name
+
+    def matches_keyword(keyword):
+
+        keyword_tokens = normalize(keyword).split()
+
+        if not keyword_tokens:
+            return False
+
+        size = len(keyword_tokens)
+
+        # البحث عن كلمة مفردة أو عبارة كاملة
+        for start in range(len(query_tokens) - size + 1):
+
+            matched = True
+
+            for index, keyword_token in enumerate(keyword_tokens):
+
+                if keyword_token not in query_forms[start + index]:
+                    matched = False
+                    break
+
+            if matched:
+                return True
+
+        return False
+
+    categories = [
+
+        (
+            "الأسعار والعروض",
+            [
+                "سعر", "أسعار", "بكام", "بكم",
+                "عرض", "عروض", "متوفر", "متوفرة",
+                "توصيل", "شراء", "موجود", "ثمن"
+            ]
+        ),
+
+        (
+            "أمراض وعلاج",
+            [
+                "مرض", "أمراض", "علاج", "نقط",
+                "تعفن", "فطريات", "استسقاء",
+                "مثانة", "مات", "نفوق",
+                "خمول", "تعبان", "تشخيص",
+                "قرح", "جرح", "انتفاخ",
+                "لا تاكل", "لا يأكل",
+                "مش بتاكل", "مش بياكل",
+                "فقدان الشهية"
+            ]
+        ),
+
+        (
+            "توافق الأسماك",
+            [
+                "توافق", "ينفع مع",
+                "يعيش مع", "مع بعض",
+                "في نفس الحوض",
+                "يأكل", "يضرب", "شراسة",
+                "يتعايش", "احط مع"
+            ]
+        ),
+
+        (
+            "تأسيس وفلترة ومياه",
+            [
+                "فلتر", "ميديا", "نيتروجين",
+                "أمونيا", "كلور", "تغيير",
+                "تغيير مياه", "مياه عكرة",
+                "ماء عكر", "سخان", "حوض جديد",
+                "تأسيس", "كهرباء", "انقطاع",
+                "نيتريت", "نترات", "دورة المياه"
+            ]
+        ),
+
+        (
+            "نباتات وطحالب",
+            [
+                "نبات", "مزروع", "طحالب",
+                "طحلب", "إضاءة", "سماد",
+                "تربة", "أخضر", "خضراء",
+                "مياه خضراء"
+            ]
+        ),
+
+        (
+            "تغذية وتفريخ",
+            [
+                "أكل", "طعام", "تغذية",
+                "تفريخ", "تزاوج", "بيض",
+                "ولادة", "حامل", "زريعة",
+                "بتاكل", "بياكل"
+            ]
+        ),
+
+        (
+            "جمبري وقواقع",
+            [
+                "جمبري", "روبيان",
+                "شريمب", "قواقع", "حلزون"
+            ]
+        ),
+
+        (
+            "مياه مالحة",
+            [
+                "مالح", "بحري", "شعاب",
+                "مرجان", "نيمو",
+                "ملوحة", "سكيمر"
+            ]
+        ),
+
+        (
+            "قطط وطيور وسلاحف",
+            [
+                "قط", "قطة", "كلب",
+                "طائر", "طيور",
+                "بادجي", "كوكتيل",
+                "كناري", "سلحفاة",
+                "سلاحف", "تطعيم"
+            ]
+        ),
+    ]
+
+    # الاحتفاظ بأولوية التصنيفات الحالية
+    for category, keywords in categories:
+
+        if any(matches_keyword(word) for word in keywords):
+            return category
+
     return "استفسار عام"
+
 
 def log_question_to_sheet(webhook_url, question_text, has_image=False):
     if not webhook_url or not question_text:
