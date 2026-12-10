@@ -396,12 +396,94 @@ def parse_price(raw_val):
         return 0.0
 
 
+
+import re
+from decimal import Decimal, InvalidOperation
+
+
+# توحيد الأرقام العربية والفارسية
+INTEGER_DIGITS = str.maketrans(
+    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
+    "01234567890123456789"
+)
+
+
 def parse_int(raw_val):
-    if not raw_val:
+    """
+    تحويل قيمة إلى عدد صحيح غير سالب.
+
+    يدعم:
+    - الأرقام الإنجليزية والعربية والفارسية.
+    - فواصل الآلاف.
+    - الوحدات المكتوبة بعد الرقم.
+    - القيم الرقمية الصحيحة.
+
+    يعيد 0 عند القيمة الفارغة أو غير الصالحة.
+    """
+
+    if raw_val is None or isinstance(raw_val, bool):
         return 0
-    cleaned = str(raw_val).translate(ARABIC_DIGITS).replace(",", "")
-    match = re.search(r"\d+", cleaned)
-    return int(match.group()) if match else 0
+
+    # معالجة القيم الرقمية مباشرة
+    if isinstance(raw_val, (int, float, Decimal)):
+
+        try:
+            value = Decimal(str(raw_val))
+
+            if not value.is_finite() or value < 0:
+                return 0
+
+            # منع حذف الكسور دون قصد
+            if value != value.to_integral_value():
+                return 0
+
+            return int(value)
+
+        except (InvalidOperation, ValueError, TypeError):
+            return 0
+
+    text = str(raw_val).strip()
+
+    if not text:
+        return 0
+
+    # توحيد الأرقام والفواصل
+    text = (
+        text.translate(INTEGER_DIGITS)
+        .replace("٬", ",")
+        .replace("\u066b", ".")
+        .strip()
+    )
+
+    # إزالة مسميات شائعة قبل الرقم
+    text = re.sub(
+        r"^(عدد|العدد|كمية|qty|quantity)\s*[:：]?\s*",
+        "",
+        text,
+        flags=re.IGNORECASE
+    )
+
+    # قبول رقم صحيح أو رقم عشري ينتهي بأصفار فقط
+    # مع السماح بوجود وحدة مكتوبة بعد الرقم
+    pattern = (
+        r"\+?"
+        r"(\d{1,3}(?:,\d{3})+|\d+)"
+        r"(?:\.0+)?"
+        r"(?:\s*[^\d]*)?"
+    )
+
+    match = re.fullmatch(pattern, text)
+
+    if not match:
+        return 0
+
+    try:
+        number_text = match.group(1).replace(",", "")
+        return int(number_text)
+
+    except (ValueError, OverflowError):
+        return 0
+
 
 def parse_expiry_date(raw_val):
     if not raw_val:
