@@ -1431,36 +1431,211 @@ def build_inventory_text(items, max_chars=3500):
     return result
 
 
+
+import os
+import logging
+from pypdf import PdfReader
+
+
+logger = logging.getLogger(__name__)
+
+
 def load_all_references():
+    """
+    تحميل مراجع المعرفة من المجلد الرئيسي ومجلد references.
+
+    يدعم:
+    - ملفات TXT
+    - ملفات PDF
+    - منع استبدال الملفات المتشابهة في الاسم
+    - عزل أخطاء الملفات
+    - تسجيل الملفات التي تعذر تحميلها
+    """
+
     docs = {}
-    ignored_files = {"requirements.txt", "readme.md"}
-    search_dirs = [".", "references"]
+
+    ignored_files = {
+        "requirements.txt",
+        "readme.md"
+    }
+
+    search_dirs = [
+        (".", "root"),
+        ("references", "references")
+    ]
+
     seen_paths = set()
 
-    for folder in search_dirs:
+    for folder, folder_label in search_dirs:
+
         if not os.path.isdir(folder):
             continue
-        for fname in sorted(os.listdir(folder)):
-            if fname.lower() in ignored_files or fname.startswith("."):
-                continue
-            fpath = os.path.join(folder, fname)
-            if not os.path.isfile(fpath) or fpath in seen_paths:
-                continue
-            seen_paths.add(fpath)
 
-            if fname.lower().endswith(".txt"):
-                with open(fpath, "r", encoding="utf-8") as f:
-                    text = f.read().strip()
-                if text:
-                    docs[fname] = f"=== مرجع: {fname} ===\n{text}"
-            elif fname.lower().endswith(".pdf"):
-                reader = PdfReader(fpath)
-                pages_text = [page.extract_text() or "" for page in reader.pages]
-                text = "\n".join(pages_text).strip()
-                if text:
-                    docs[fname] = f"=== مرجع PDF: {fname} ===\n{text}"
+        try:
+            filenames = sorted(
+                os.listdir(folder),
+                key=str.lower
+            )
+
+        except OSError:
+            logger.exception(
+                "Cannot access reference folder: %s",
+                folder
+            )
+            continue
+
+        for fname in filenames:
+
+            if fname.lower() in ignored_files:
+                continue
+
+            if fname.startswith("."):
+                continue
+
+            fpath = os.path.join(folder, fname)
+
+            if not os.path.isfile(fpath):
+                continue
+
+            # منع تحميل المسار نفسه مرتين
+            real_path = os.path.realpath(fpath)
+
+            if real_path in seen_paths:
+                continue
+
+            seen_paths.add(real_path)
+
+            extension = os.path.splitext(fname)[1].lower()
+
+            if extension not in (".txt", ".pdf"):
+                continue
+
+            try:
+
+                # =================================
+                # تحميل ملفات TXT
+                # =================================
+
+                if extension == ".txt":
+
+                    try:
+                        with open(
+                            fpath,
+                            "r",
+                            encoding="utf-8-sig"
+                        ) as file:
+                            text = file.read().strip()
+
+                    except UnicodeDecodeError:
+
+                        # محاولة قراءة الملفات العربية
+                        # القديمة بترميز Windows Arabic
+                        with open(
+                            fpath,
+                            "r",
+                            encoding="cp1256"
+                        ) as file:
+                            text = file.read().strip()
+
+                        logger.warning(
+                            "TXT loaded using CP1256: %s",
+                            fname
+                        )
+
+                    if not text:
+                        logger.warning(
+                            "Empty TXT reference: %s",
+                            fpath
+                        )
+                        continue
+
+                    content = (
+                        f"=== مرجع: {fname} ===\n{text}"
+                    )
+
+                # =================================
+                # تحميل ملفات PDF
+                # =================================
+
+                elif extension == ".pdf":
+
+                    reader = PdfReader(fpath)
+
+                    if reader.is_encrypted:
+                        logger.warning(
+                            "Encrypted PDF skipped: %s",
+                            fpath
+                        )
+                        continue
+
+                    pages_text = []
+
+                    for page_number, page in enumerate(
+                        reader.pages,
+                        start=1
+                    ):
+
+                        page_text = page.extract_text() or ""
+
+                        if page_text.strip():
+                            pages_text.append(page_text)
+
+                    text = "\n".join(pages_text).strip()
+
+                    if not text:
+                        logger.warning(
+                            "No extractable text in PDF: %s",
+                            fpath
+                        )
+                        continue
+
+                    content = (
+                        f"=== مرجع PDF: {fname} ===\n{text}"
+                    )
+
+                # =================================
+                # حفظ المرجع دون استبدال مرجع آخر
+                # =================================
+
+                key = fname
+
+                if key in docs:
+                    key = os.path.join(
+                        folder_label,
+                        fname
+                    ).replace("\\", "/")
+
+                if key in docs:
+                    logger.error(
+                        "Duplicate reference key: %s",
+                        key
+                    )
+                    continue
+
+                docs[key] = content
+
+                logger.info(
+                    "Reference loaded: %s | %s characters",
+                    key,
+                    len(content)
+                )
+
+            except Exception:
+
+                logger.exception(
+                    "Failed to load reference: %s",
+                    fpath
+                )
+
+                continue
+
+    logger.info(
+        "Reference loading completed. Total: %s",
+        len(docs)
+    )
 
     return docs
+
 
 @st.cache_data(ttl=3600)
 def get_active_groq_models(_client, vision_only=False):
