@@ -969,26 +969,103 @@ def log_question_to_sheet(webhook_url, question_text, has_image=False):
 def get_live_order_boost():
     return {}
 
+
+import json
+import logging
+
+from urllib.request import Request, urlopen
+
+
 def log_order_to_sheet(webhook_url, product_names):
-    boost = get_live_order_boost()
-    for name in product_names:
-        boost[name] = boost.get(name, 0) + 1
-    if not webhook_url or not product_names:
-        return
+    """
+    تسجيل المنتجات المطلوبة في Google Sheets،
+    وتحديث عداد الطلبات المؤقت.
+    
+    Returns:
+        True: عند نجاح التسجيل.
+        False: عند عدم توفر البيانات أو فشل الإرسال.
+    """
+
+    # 1. التحقق من رابط الإرسال
+    if not webhook_url:
+        logging.error("Order webhook URL is missing")
+        return False
+
+    # 2. التحقق من قائمة المنتجات
+    if product_names is None:
+        return False
+
+    # إذا وصل اسم منتج واحد كنص
+    # نعامله كمنتج واحد وليس مجموعة حروف
+    if isinstance(product_names, str):
+        product_names = [product_names]
+
+    # 3. تنظيف أسماء المنتجات
     try:
-        payload = json.dumps({"products": product_names}).encode("utf-8")
+        clean_names = [
+            str(name).strip()
+            for name in product_names
+            if name is not None and str(name).strip()
+        ]
+
+    except TypeError:
+        logging.error("Invalid product_names data")
+        return False
+
+    if not clean_names:
+        return False
+
+    # 4. تحديث عداد الطلبات المؤقت
+    boost = get_live_order_boost()
+
+    for name in clean_names:
+        boost[name] = boost.get(name, 0) + 1
+
+    # 5. تجهيز البيانات
+    payload = {
+        "products": clean_names
+    }
+
+    try:
+
+        data = json.dumps(
+            payload,
+            ensure_ascii=False
+        ).encode("utf-8")
+
         req = Request(
             webhook_url,
-            data=payload,
-            headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
+            data=data,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "Mozilla/5.0"
+            },
             method="POST"
         )
-        with urlopen(req, timeout=6) as _:
-            pass
-    except Exception:
-        pass
 
-@st.cache_data(ttl=120)
+        # 6. إرسال البيانات والتحقق من الاستجابة
+        with urlopen(req, timeout=10) as response:
+
+            status = response.getcode()
+            response.read(1000)
+
+            if not 200 <= status < 300:
+                logging.error(
+                    "Order logging failed. HTTP status: %s",
+                    status
+                )
+                return False
+
+        return True
+
+    except Exception:
+
+        logging.exception(
+            "Failed to log order to Google Sheets"
+        )
+
+        return False
+
 def load_inventory_from_sheet(csv_url):
     if not csv_url:
         return []
