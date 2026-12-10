@@ -732,54 +732,55 @@ def normalize(text):
     return " ".join(text.split())
 
 
-    def token_forms(token):
-        """
-        إنشاء صور للكلمة للتعامل مع بعض
-        حروف العطف والجر وأداة التعريف.
-        """
-        forms = {token}
-        pending = [token]
+    
+def token_forms(token):
+    """
+    إنشاء صور آمنة للكلمة العربية
+    للتعامل مع أداة التعريف وبعض الحروف الملحقة.
 
-        while pending:
+    لا نحذف الحروف الأصلية من الكلمات عشوائياً.
+    """
 
-            current = pending.pop()
+    token = normalize(token)
 
-            prefixes = ("و", "ف", "ب", "ل", "ك")
+    if not token:
+        return set()
 
+    forms = {token}
+    bases = {token}
+
+    # معالجة الواو والفاء عندما تسبقان
+    # أداة التعريف أو تركيباً معروفاً.
+    for conjunction in ("و", "ف"):
+
+        if token.startswith(conjunction) and len(token) > 3:
+
+            rest = token[1:]
+
+            if rest.startswith(("ال", "بال", "كال", "لل")):
+                forms.add(rest)
+                bases.add(rest)
+
+    # معالجة التراكيب الملحقة
+    for current in bases:
+
+        # بالسمك، كالسمك
+        if current.startswith(("بال", "كال")):
+            if len(current) > 4:
+                forms.add(current[3:])
+
+        # للسمك
+        if current.startswith("لل"):
             if len(current) > 3:
+                forms.add(current[2:])
 
-                for prefix in prefixes:
+        # السمك
+        if current.startswith("ال"):
+            if len(current) > 3:
+                forms.add(current[2:])
 
-                    if current.startswith(prefix):
+    return forms
 
-                        new_token = current[1:]
-
-                        if new_token and new_token not in forms:
-                            forms.add(new_token)
-                            pending.append(new_token)
-
-            if current.startswith("ال") and len(current) > 4:
-
-                new_token = current[2:]
-
-                if new_token not in forms:
-                    forms.add(new_token)
-                    pending.append(new_token)
-
-        return forms
-
-    # تجهيز السؤال
-    normalized_query = normalize(q_text)
-
-    if not normalized_query:
-        return "استفسار عام"
-
-    query_tokens = normalized_query.split()
-
-    query_forms = [
-        token_forms(token)
-        for token in query_tokens
-    ]
 
     def matches_keyword(keyword):
 
