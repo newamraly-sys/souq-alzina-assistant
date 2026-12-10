@@ -684,10 +684,7 @@ import unicodedata
 
 
 # توحيد الأرقام العربية والفارسية
-NORMALIZE_DIGITS = str.maketrans(
-    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
-    "01234567890123456789"
-)
+
 
 
 def normalize(text):
