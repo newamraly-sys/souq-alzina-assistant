@@ -2254,49 +2254,33 @@ def build_system_prompt(knowledge_text):
 """
 
 
-def check_compatibility(selected_names):
-    issues = []
-    warnings = []
-    items = [FISH_DB[n] for n in selected_names]
-    cats = {FISH_DB[n]["cat"] for n in selected_names}
 
-    min_temp = max(i["temp"][0] for i in items)
-    max_temp = min(i["temp"][1] for i in items)
-    min_liters = max(i["min_l"] for i in items)
+try:
+    groq_api_key = st.secrets.get("GROQ_API_KEY")
+except (FileNotFoundError, KeyError):
+    groq_api_key = None
 
-    if "turtle" in cats and len(selected_names) > 1:
-        issues.append("❌ **السلحفاة المائية** لا تتوافق مع الأسماك أو الجمبري؛ لأنها تفترسها وتلوّث المياه بسرعة.")
-    if "coldwater" in cats and len(cats - {"coldwater"}) > 0:
-        issues.append("❌ **الجولدن فيش** سمكة مياه باردة (18-22 م°) ولا يُنصح بجمعها مع الأسماك الاستوائية التي تحتاج سخاناً.")
-    if "monster" in cats and len(selected_names) > 1:
-        issues.append("❌ **الأوسكار** سمكة مفترسة وضخمة وستهاجم أو تبتلع معظم الأنواع الأصغر منها.")
-    if "african_cichlid" in cats and len(cats - {"african_cichlid", "bottom_large"}) > 0:
-        issues.append("❌ **السيكليد الأفريقي** شرس وإقليمي ويفضل العيش في حوض مخصص للسيكليد الأفريقي فقط.")
-    if "betta" in cats:
-        if "peaceful_longfin" in cats or "semi_agg_longfin" in cats:
-            issues.append("❌ **الفايتر (البيتا)** غالباً ما يهاجم الجوبي والأنجل فيش بسبب زعانفهما الطويلة وألوانهما.")
-        if "fin_nipper" in cats:
-            issues.append("❌ **التايجر بارب** سيقضم زعانف سمكة الفايتر الطويلة ويؤذيها بشدة.")
-        if "shrimp" in cats:
-            warnings.append("⚠️ **الفايتر مع الجمبري:** كثير من أسماك الفايتر تفترس الجمبري، والنجاح يعتمد على طباع السمكة وكثافة النباتات.")
-    if "fin_nipper" in cats and ("peaceful_longfin" in cats or "semi_agg_longfin" in cats):
-        warnings.append("⚠️ **التايجر بارب** قد يقضم زعانف الجوبي والأنجل فيش؛ يُفضّل فصله عن الأسماك ذات الزعانف الطويلة.")
-    if "semi_agg_longfin" in cats and "tiny_peaceful" in cats:
-        warnings.append("⚠️ **الأنجل فيش والنيون تترا:** عندما يكبر الأنجل فيش قد يعتبر النيون تترا الصغير فريسة له.")
-    if "shrimp" in cats and len(selected_names) > 1:
-        non_safe = [n for n in selected_names if FISH_DB[n]["cat"] not in ("shrimp", "bottom_peaceful")]
-        if non_safe:
-            warnings.append(f"⚠️ **حماية الجمبري:** الأنواع ({'، '.join(non_safe)}) ستأكل صغار الجمبري وربما البالغين؛ الأوتوسينكلس هو الرفيق الأكثر أماناً معه.")
-    if min_temp > max_temp:
-        issues.append("❌ **تعارض درجات الحرارة:** لا يوجد نطاق حرارة مشترك آمن بين الأنواع المختارة.")
+groq_api_key = (
+    groq_api_key or os.getenv("GROQ_API_KEY") or ""
+).strip() or None
 
-    return issues, warnings, (min_temp, max_temp), min_liters
 
-groq_api_key = st.secrets.get("GROQ_API_KEY") if "GROQ_API_KEY" in st.secrets else os.environ.get("GROQ_API_KEY")
-gemini_api_key = st.secrets.get("GEMINI_API_KEY") if "GEMINI_API_KEY" in st.secrets else os.environ.get("GEMINI_API_KEY")
+try:
+    gemini_api_key = st.secrets.get("GEMINI_API_KEY")
+except (FileNotFoundError, KeyError):
+    gemini_api_key = None
+
+gemini_api_key = (
+    gemini_api_key or os.getenv("GEMINI_API_KEY") or ""
+).strip() or None
+
 
 groq_client = Groq(api_key=groq_api_key) if groq_api_key else None
-gemini_client = genai.Client(api_key=gemini_api_key) if gemini_api_key else None
+
+gemini_client = (
+    genai.Client(api_key=gemini_api_key)
+    if gemini_api_key else None
+)
 
 # === ترويسة الهوية البصرية والشعار ===
 logo_html = ""
