@@ -1278,6 +1278,10 @@ def load_inventory_from_sheet(csv_url):
 import math
 
 
+
+import math
+
+
 def build_inventory_text(items, max_chars=3500):
     """
     تحويل قائمة المنتجات إلى نص منظم
@@ -1425,6 +1429,7 @@ def build_inventory_text(items, max_chars=3500):
         result += notice
 
     return result
+
 
 def load_all_references():
     docs = {}
