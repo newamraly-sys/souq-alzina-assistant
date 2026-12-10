@@ -485,16 +485,83 @@ def parse_int(raw_val):
         return 0
 
 
+
+from datetime import datetime, date
+
+
+# توحيد الأرقام العربية والفارسية
+DATE_DIGITS = str.maketrans(
+    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
+    "01234567890123456789"
+)
+
+
 def parse_expiry_date(raw_val):
-    if not raw_val:
+    """
+    تحويل تاريخ انتهاء الصلاحية إلى date.
+
+    النتائج:
+    - قيمة فارغة: None
+    - تاريخ صحيح: date
+    - تاريخ غير صحيح: ValueError
+    """
+
+    if raw_val is None:
         return None
-    cleaned = str(raw_val).translate(ARABIC_DIGITS).strip()
-    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%d-%m-%Y"):
+
+    # التعامل مع كائنات التاريخ مباشرة
+    if isinstance(raw_val, datetime):
+        return raw_val.date()
+
+    if isinstance(raw_val, date):
+        return raw_val
+
+    cleaned = str(raw_val).strip()
+
+    if not cleaned:
+        return None
+
+    # توحيد الأرقام وتنظيف النص
+    cleaned = (
+        cleaned
+        .translate(DATE_DIGITS)
+        .replace("\ufeff", "")
+        .replace("\u200f", "")
+        .strip()
+    )
+
+    # دعم ISO Date وISO Timestamp
+    iso_value = cleaned.replace("Z", "+00:00")
+
+    try:
+        return datetime.fromisoformat(iso_value).date()
+    except ValueError:
+        pass
+
+    # دعم تنسيقات التواريخ المستخدمة في جداول المحل
+    formats = (
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%d/%m/%Y",
+        "%d-%m-%Y",
+        "%d/%m/%Y %H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y/%m/%d %H:%M:%S",
+    )
+
+    for fmt in formats:
         try:
-            return datetime.strptime(cleaned, fmt).date()
+            return datetime.strptime(
+                cleaned, fmt
+            ).date()
         except ValueError:
             continue
-    return None
+
+    # عدم إخفاء التاريخ غير الصحيح
+    raise ValueError(
+        f"Invalid expiry date: {cleaned!r}"
+    )
+
 
 def format_price(num):
     return str(int(num)) if num == int(num) else f"{num:.2f}"
