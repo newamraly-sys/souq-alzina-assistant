@@ -1775,51 +1775,364 @@ def get_active_groq_models(_client, vision_only=False):
         return []
 
 
+
 def select_relevant_knowledge(user_query, max_chars=9000):
-    q = user_query.lower()
-    selected = []
-    used_keys = set()
+    """
+    اختيار المراجع الفنية والتجارية المرتبطة بسؤال العميل.
 
-    for k, v in docs_dict.items():
-        if "shop" in k.lower() or "01_" in k.lower():
-            selected.append(v)
-            used_keys.add(k)
+    - البحث بعد توحيد النص العربي.
+    - مطابقة الكلمات والعبارات بصورة أدق.
+    - إعطاء الأولوية للمراجع المتخصصة.
+    - عدم تحميل المكتبة كاملة عند ضعف التطابق.
+    - عدم قطع المراجع دون توضيح.
+    """
 
-    routes = [
-        (["قط", "قطة", "قطط", "كلب", "طائر", "طيور", "بادجي", "كوكتيل", "كناري", "روز", "سلحفاة", "سلحفاتي", "سلاحف", "تطعيم", "ديدان", "سام", "أطعمة"],
-         ["pet", "cat", "bird", "03_", "06_"]),
-        (["مرض", "أمراض", "علاج", "نقط", "بيضاء", "تعفن", "زعانف", "فطريات", "استسقاء", "مثانة", "تأقلم", "مات", "خمول", "صورة", "تشخيص"],
-         ["disease", "05_", "02_"]),
-        (["فلتر", "فلاتر", "ميديا", "سيراميك", "فحم", "دورة", "نيتروجين", "أمونيا", "نيتريت", "نيترات", "كلور", "حموضة", "ph", "عسر", "تغيير", "كيمياء"],
-         ["water", "filtration", "07_", "02_"]),
-        (["نبات", "نباتات", "مزروع", "طحالب", "طحلب", "إضاءة", "انارة", "تربة", "سماد", "تسميد", "co2", "أنوبیاس", "جافا", "عكر", "أخضر"],
-         ["planted", "algae", "08_"]),
-        (["أكل", "طعام", "تغذية", "إطعام", "صيام", "أرتيميا", "تفريخ", "تزاوج", "بيض", "ولادة", "حامل", "زريعة", "صغار", "ذكر", "أنثى"],
-         ["nutrition", "breeding", "09_"]),
-        (["حساب", "سعة", "لتر", "سخان", "واط", "حجر", "ملح", "كهرباء", "انقطاع", "صيف", "حر", "تبريد", "مروحة", "شتاء", "ثلج"],
-         ["equipment", "emergencies", "10_"]),
-        (["جمبري", "روبيان", "شريمب", "شرمب", "قواقع", "قوقعة", "حلزون", "نيرايت", "أمانو", "تشيري", "انسلاخ", "نحاس", "لافقاريات"],
-         ["shrimp", "snails", "11_"]),
-        (["مالح", "مالحة", "بحري", "بحرية", "شعاب", "مرجان", "مرجانية", "نيمو", "مهرج", "تانج", "ملوحة", "سكيمر", "سامب", "ريف", "reef", "ro"],
-         ["marine", "reef", "12_"]),
-        (["سمك", "أسماك", "حوض", "أحواض", "جولدن", "جوبي", "فايتر", "بيتا", "مولي", "بلاتي", "أنجل", "أوسكار", "بليكو", "نيون", "تايجر", "سيكليد", "توافق"],
-         ["fish", "compat", "02_", "04_"]),
+    # 1. التحقق من حد النص
+    try:
+        max_chars = int(max_chars)
+    except (ValueError, TypeError):
+        max_chars = 9000
+
+    if max_chars <= 0:
+        return ""
+
+    q = normalize(user_query)
+    query_tokens = q.split()
+
+    # 2. إنشاء صور آمنة للكلمات
+    def word_forms(token):
+
+        forms = {token}
+        pending = [token]
+
+        exceptions = {
+            "كالسيوم",
+            "بالون",
+            "بالوعة"
+        }
+
+        while pending:
+
+            current = pending.pop()
+
+            if current in exceptions:
+                continue
+
+            # معالجة الواو والفاء مع أداة التعريف
+            if current.startswith(("و", "ف")) and len(current) > 3:
+
+                rest = current[1:]
+
+                if rest.startswith(("ال", "بال", "كال", "لل")):
+                    if rest not in forms:
+                        forms.add(rest)
+                        pending.append(rest)
+
+            # معالجة الباء والكاف مع أداة التعريف
+            if current.startswith(("بال", "كال")) and len(current) > 4:
+
+                shortened = current[3:]
+
+                if shortened not in forms:
+                    forms.add(shortened)
+                    pending.append(shortened)
+
+            # معالجة حرفي اللام
+            if current.startswith("لل") and len(current) > 3:
+
+                shortened = current[2:]
+
+                if shortened not in forms:
+                    forms.add(shortened)
+                    pending.append(shortened)
+
+            # معالجة أداة التعريف
+            if current.startswith("ال") and len(current) > 3:
+
+                shortened = current[2:]
+
+                if shortened not in forms:
+                    forms.add(shortened)
+                    pending.append(shortened)
+
+        return forms
+
+    query_forms = [
+        word_forms(token)
+        for token in query_tokens
     ]
 
-    for keywords, file_tags in routes:
-        if any(w in q for w in keywords):
-            for k, v in docs_dict.items():
-                if k not in used_keys and any(t in k.lower() for t in file_tags):
-                    selected.append(v)
-                    used_keys.add(k)
+    # 3. البحث عن كلمة أو عبارة متطابقة
+    def matches_keyword(keyword):
 
-    if len(selected) <= 1:
-        for k, v in docs_dict.items():
-            if k not in used_keys:
-                selected.append(v)
+        keyword_tokens = normalize(keyword).split()
+
+        if not keyword_tokens:
+            return False
+
+        keyword_forms = [
+            word_forms(token)
+            for token in keyword_tokens
+        ]
+
+        size = len(keyword_forms)
+
+        if size > len(query_forms):
+            return False
+
+        for start in range(len(query_forms) - size + 1):
+
+            if all(
+                query_forms[start + index] &
+                keyword_forms[index]
+
+                for index in range(size)
+            ):
+                return True
+
+        return False
+
+    # 4. تصنيفات المراجع
+    routes = [
+
+        (
+            [
+                "قط", "قطة", "قطط", "كلب",
+                "طائر", "طيور", "بادجي",
+                "كوكتيل", "كناري", "روز",
+                "سلحفاة", "سلحفاتي", "سلاحف",
+                "تطعيم", "ديدان", "سام", "أطعمة"
+            ],
+            ["pet", "cat", "bird", "03_", "06_"]
+        ),
+
+        (
+            [
+                "مرض", "أمراض", "علاج", "نقط",
+                "بيضاء", "تعفن", "زعانف",
+                "فطريات", "استسقاء", "مثانة",
+                "تأقلم", "مات", "خمول", "تشخيص"
+            ],
+            ["disease", "05_", "02_"]
+        ),
+
+        (
+            [
+                "فلتر", "فلاتر", "ميديا",
+                "سيراميك", "فحم", "دورة",
+                "نيتروجين", "أمونيا", "نيتريت",
+                "نيترات", "كلور", "حموضة", "ph",
+                "عسر", "تغيير", "كيمياء"
+            ],
+            ["water", "filtration", "07_", "02_"]
+        ),
+
+        (
+            [
+                "نبات", "نباتات", "مزروع",
+                "طحالب", "طحلب", "إضاءة",
+                "انارة", "تربة", "سماد",
+                "تسميد", "co2", "أنوبياس",
+                "جافا", "عكر", "أخضر"
+            ],
+            ["planted", "algae", "08_"]
+        ),
+
+        (
+            [
+                "أكل", "طعام", "تغذية",
+                "إطعام", "صيام", "أرتيميا",
+                "تفريخ", "تزاوج", "بيض",
+                "ولادة", "حامل", "زريعة",
+                "صغار", "ذكر", "أنثى"
+            ],
+            ["nutrition", "breeding", "09_"]
+        ),
+
+        (
+            [
+                "حساب", "سعة", "لتر",
+                "سخان", "واط", "حجر",
+                "ملح", "كهرباء", "انقطاع",
+                "صيف", "حر", "تبريد",
+                "مروحة", "شتاء", "ثلج"
+            ],
+            ["equipment", "emergencies", "10_"]
+        ),
+
+        (
+            [
+                "جمبري", "روبيان", "شريمب",
+                "شرمب", "قواقع", "قوقعة",
+                "حلزون", "نيرايت", "أمانو",
+                "تشيري", "انسلاخ", "نحاس",
+                "لافقاريات"
+            ],
+            ["shrimp", "snails", "11_"]
+        ),
+
+        (
+            [
+                "مالح", "مالحة", "بحري",
+                "بحرية", "شعاب", "مرجان",
+                "مرجانية", "نيمو", "مهرج",
+                "تانج", "ملوحة", "سكيمر",
+                "سامب", "ريف", "reef", "ro"
+            ],
+            ["marine", "reef", "12_"]
+        ),
+
+        (
+            [
+                "سمك", "أسماك", "حوض",
+                "أحواض", "جولدن", "جوبي",
+                "فايتر", "بيتا", "مولي",
+                "بلاتي", "أنجل", "أوسكار",
+                "بليكو", "نيون", "تايجر",
+                "سيكليد", "توافق"
+            ],
+            ["fish", "compat", "02_", "04_"]
+        ),
+    ]
+
+    # 5. تحديد المراجع المتخصصة
+    relevant_keys = []
+    used_keys = set()
+
+    for keywords, file_tags in routes:
+
+        matched = any(
+            matches_keyword(keyword)
+            for keyword in keywords
+        )
+
+        if not matched:
+            continue
+
+        for key in docs_dict:
+
+            key_lower = str(key).lower()
+
+            if key in used_keys:
+                continue
+
+            if any(
+                tag.lower() in key_lower
+                for tag in file_tags
+            ):
+                relevant_keys.append(key)
+                used_keys.add(key)
+
+    # 6. تجميع مراجع المتجر العامة
+    shop_keys = [
+        key
+        for key in docs_dict
+        if (
+            "shop" in str(key).lower()
+            or "01_" in str(key).lower()
+        )
+        and key not in used_keys
+    ]
+
+    # الأولوية للمراجع المتخصصة ثم العامة
+    selected_keys = relevant_keys + shop_keys
+
+    # لا نحمّل جميع المراجع عند عدم وجود تطابق
+    if not selected_keys:
+
+        return (
+            "لم يتم العثور على مرجع مناسب في قاعدة المعرفة. "
+            "لا تخترع معلومات فنية أو تشخيصات غير موثقة."
+        )
+
+    # 7. تجميع النصوص دون تجاوز الحد
+    selected = []
+    used_chars = 0
+    omitted = False
+
+    notice = (
+        "\n\n[تنبيه: لم يتم تضمين جميع المراجع المطابقة "
+        "بسبب الحد المسموح لحجم النص.]"
+    )
+
+    content_limit = max_chars - len(notice)
+
+    for key in selected_keys:
+
+        content = str(docs_dict.get(key) or "").strip()
+
+        if not content:
+            continue
+
+        block = (
+            f"[اسم المرجع: {key}]\n"
+            f"{content}"
+        )
+
+        separator_length = 2 if selected else 0
+
+        available = (
+            content_limit
+            - used_chars
+            - separator_length
+        )
+
+        if available <= 0:
+            omitted = True
+            break
+
+        if len(block) <= available:
+
+            selected.append(block)
+            used_chars += len(block) + separator_length
+
+        else:
+
+            # إذا كان أول مرجع أكبر من الحد،
+            # نأخذ مقتطفاً منتهياً عند أقرب نهاية جملة.
+            if not selected and available > 300:
+
+                marker = "\n[مقتطف جزئي من المرجع]"
+
+                excerpt_limit = available - len(marker)
+
+                excerpt = block[:excerpt_limit]
+
+                boundaries = [
+                    excerpt.rfind("\n\n"),
+                    excerpt.rfind("\n"),
+                    excerpt.rfind("؟"),
+                    excerpt.rfind("۔"),
+                    excerpt.rfind("."),
+                    excerpt.rfind("!"),
+                    excerpt.rfind("؛")
+                ]
+
+                boundary = max(boundaries)
+
+                if boundary >= excerpt_limit * 0.60:
+                    excerpt = excerpt[:boundary + 1]
+
+                selected.append(excerpt.rstrip() + marker)
+
+                omitted = True
+                break
+
+            omitted = True
+            continue
+
+    if not selected:
+        return (
+            "تعذر إدراج مرجع مناسب ضمن الحد المحدد. "
+            "لا تقدم معلومة فنية غير موثقة."
+        )
 
     combined = "\n\n".join(selected)
-    return combined[:max_chars]
+
+    if omitted:
+        combined += notice
+
+    return combined
 
 def build_system_prompt(knowledge_text):
     return f"""
