@@ -2367,31 +2367,52 @@ tab_chat, tab_shop, tab_calc, tab_compat = st.tabs([
 ])
 
 
+
 # ==========================================
 # التبويب 1: المحادثة والتشخيص بالصور
 # ==========================================
+
 with tab_chat:
+
+    # === تهيئة حالة المحادثة ===
     if "messages" not in st.session_state:
         st.session_state.messages = []
+
     if "selected_example" not in st.session_state:
         st.session_state.selected_example = None
+
     if "uploader_key" not in st.session_state:
         st.session_state.uploader_key = 0
+
     if "analyze_image_now" not in st.session_state:
         st.session_state.analyze_image_now = False
 
-    with st.expander("📷 إرفاق صورة للتشخيص أو التعرف على السمك / الطحالب", expanded=False):
+    # === رفع الصور ===
+    with st.expander(
+        "📷 إرفاق صورة للتشخيص أو التعرف على السمك / الطحالب",
+        expanded=False
+    ):
         uploaded_file = st.file_uploader(
-            "اختر صورة واضحة من جهازك (JPG / PNG)",
+            "اختر صورة واضحة من جهازك (JPG / PNG / WebP)",
             type=["jpg", "jpeg", "png", "webp"],
             key=f"img_uploader_{st.session_state.uploader_key}"
         )
+
         if uploaded_file is not None:
-            st.image(uploaded_file, caption="الصورة الجاهزة للفحص", width=260)
-            if st.button("🔍 افحص هذه الصورة الآن", use_container_width=True):
+            st.image(
+                uploaded_file,
+                caption="الصورة الجاهزة للفحص",
+                width=260
+            )
+
+            if st.button(
+                "🔍 افحص هذه الصورة الآن",
+                use_container_width=True
+            ):
                 st.session_state.analyze_image_now = True
                 st.rerun()
 
+    # === الأسئلة المقترحة ===
     if len(st.session_state.messages) == 0:
         examples = [
             "ما هي العروض والأسماك المتوفرة اليوم وأسعارها؟",
@@ -2399,39 +2420,80 @@ with tab_chat:
             "كيف أجهّز حوض سمك جديد قبل وضع الأسماك؟",
             "الكهرباء قطعت عندي وعندي فلتر خارجي، كيف أتصرف؟"
         ]
+
         col1, col2 = st.columns(2)
+
         for i, ex in enumerate(examples):
             with (col1 if i % 2 == 0 else col2):
-                if st.button(ex, key=f"ex_{i}", use_container_width=True):
+                if st.button(
+                    ex,
+                    key=f"ex_{i}",
+                    use_container_width=True
+                ):
                     st.session_state.selected_example = ex
                     st.rerun()
 
+    # === عرض سجل المحادثة ===
     for msg in st.session_state.messages:
         with st.chat_message(msg["role"]):
             if msg.get("image_bytes"):
                 st.image(msg["image_bytes"], width=240)
+
             st.markdown(msg["content"])
 
-    prompt = st.chat_input("اكتب سؤالك هنا (أو اسأل عن الأسعار والعروض والصور)...")
+    # === استقبال السؤال ===
+    prompt = st.chat_input(
+        "اكتب سؤالك هنا (أو اسأل عن الأسعار والعروض والصور)..."
+    )
+
+    is_example = False
+    analyze_requested = st.session_state.analyze_image_now
 
     if st.session_state.selected_example:
         prompt = st.session_state.selected_example
         st.session_state.selected_example = None
-    elif st.session_state.analyze_image_now and uploaded_file is not None:
-        prompt = "افحص هذه الصورة بدقة: ما نوع السمكة أو المشكلة/الطحالب الظاهرة فيها؟ وما النصائح والإسعافات المناسبة؟"
+        is_example = True
+
+    elif analyze_requested:
+        if uploaded_file is not None:
+            if not prompt:
+                prompt = (
+                    "افحص هذه الصورة: ما نوع السمكة أو المشكلة "
+                    "أو الطحالب الظاهرة فيها؟ وما النصائح والإسعافات "
+                    "المناسبة؟ اذكر حدود التشخيص إذا لم تكن الصورة كافية."
+                )
         st.session_state.analyze_image_now = False
 
+    # لا نسمح ببقاء طلب تحليل الصورة معلقًا
+    st.session_state.analyze_image_now = False
+
+    # === معالجة السؤال ===
     if prompt:
+
         img_bytes = None
         img_mime = None
-        if uploaded_file is not None:
+
+        # لا نرفق الصورة تلقائيًا مع الأسئلة الجاهزة
+        if uploaded_file is not None and not is_example:
             img_bytes = uploaded_file.getvalue()
             img_mime = uploaded_file.type or "image/jpeg"
+
+            # تغيير مفتاح أداة الرفع لتفريغ الصورة بعد استخدامها
             st.session_state.uploader_key += 1
 
-        # تسجيل سؤال العميل وتصنيفه تلقائياً في الخلفية
-        log_question_to_sheet(order_webhook_url, prompt, has_image=bool(img_bytes))
+        # === تسجيل السؤال ===
+        try:
+            log_question_to_sheet(
+                order_webhook_url,
+                prompt,
+                has_image=bool(img_bytes)
+            )
+        except Exception as exc:
+            print(
+                f"Question logging failed: {type(exc).__name__}"
+            )
 
+        # === حفظ رسالة العميل ===
         st.session_state.messages.append({
             "role": "user",
             "content": prompt,
@@ -2442,94 +2504,238 @@ with tab_chat:
         with st.chat_message("user"):
             if img_bytes:
                 st.image(img_bytes, width=240)
+
             st.markdown(prompt)
 
+        # === توليد رد المساعد ===
         with st.chat_message("assistant"):
+
             if not groq_client and not gemini_client:
-                error_msg = "عذراً، لم يتم ضبط مفاتيح التشغيل في إعدادات التطبيق بعد."
-                st.error(error_msg)
-                st.session_state.messages.append({"role": "assistant", "content": error_msg})
+
+                full_text = (
+                    "عذراً، لم يتم ضبط مفاتيح التشغيل "
+                    "في إعدادات التطبيق بعد."
+                )
+
+                st.error(full_text)
+
+                st.session_state.messages.append({
+                    "role": "assistant",
+                    "content": full_text
+                })
+
             else:
+
                 message_placeholder = st.empty()
                 full_text = ""
                 success = False
 
-                relevant_kb = select_relevant_knowledge(prompt + (" صورة تشخيص مرض طحالب" if img_bytes else ""))
+                # === تجهيز المعرفة والسياق ===
+                relevant_kb = select_relevant_knowledge(prompt)
                 system_prompt = build_system_prompt(relevant_kb)
 
+                recent_msgs = st.session_state.messages[-5:]
+
+                # === المحاولة الأولى: Groq ===
                 if groq_client:
-                    groq_messages = [{"role": "system", "content": system_prompt}]
-                    recent_msgs = st.session_state.messages[-5:]
-                    for idx, item in enumerate(recent_msgs):
-                        if idx == len(recent_msgs) - 1 and img_bytes:
-                            b64_img = base64.b64encode(img_bytes).decode("utf-8")
-                            groq_messages.append({
-                                "role": "user",
-                                "content": [
-                                    {"type": "text", "text": item["content"]},
-                                    {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{b64_img}"}}
-                                ]
-                            })
-                        else:
-                            groq_messages.append({"role": item["role"], "content": item["content"]})
 
-                    models_list = get_active_groq_models(groq_client, vision_only=bool(img_bytes))
-                    for current_model in models_list:
-                        try:
-                            stream = groq_client.chat.completions.create(
-                                model=current_model,
-                                messages=groq_messages,
-                                temperature=0.3,
-                                stream=True,
-                            )
-                            full_text = ""
-                            for chunk in stream:
-                                delta = chunk.choices[0].delta.content
-                                if delta:
-                                    full_text += delta
-                                    message_placeholder.markdown(full_text + "▌")
-                            message_placeholder.markdown(full_text)
-                            success = True
-                            break
-                        except Exception:
-                            continue
+                    try:
+                        groq_messages = [
+                            {
+                                "role": "system",
+                                "content": system_prompt
+                            }
+                        ]
 
+                        for idx, item in enumerate(recent_msgs):
+
+                            if (
+                                idx == len(recent_msgs) - 1
+                                and img_bytes
+                            ):
+                                b64_img = base64.b64encode(
+                                    img_bytes
+                                ).decode("ascii")
+
+                                groq_messages.append({
+                                    "role": "user",
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": item["content"]
+                                        },
+                                        {
+                                            "type": "image_url",
+                                            "image_url": {
+                                                "url": (
+                                                    f"data:{img_mime};"
+                                                    f"base64,{b64_img}"
+                                                )
+                                            }
+                                        }
+                                    ]
+                                })
+
+                            else:
+                                groq_messages.append({
+                                    "role": item["role"],
+                                    "content": item["content"]
+                                })
+
+                        models_list = get_active_groq_models(
+                            groq_client,
+                            vision_only=bool(img_bytes)
+                        )
+
+                        for current_model in models_list:
+
+                            try:
+                                stream = (
+                                    groq_client.chat.completions.create(
+                                        model=current_model,
+                                        messages=groq_messages,
+                                        temperature=0.3,
+                                        stream=True
+                                    )
+                                )
+
+                                candidate_text = ""
+
+                                for chunk in stream:
+                                    if not chunk.choices:
+                                        continue
+
+                                    delta = chunk.choices[0].delta.content
+
+                                    if isinstance(delta, str) and delta:
+                                        candidate_text += delta
+
+                                        message_placeholder.markdown(
+                                            candidate_text + "▌"
+                                        )
+
+                                if candidate_text.strip():
+                                    full_text = candidate_text
+                                    message_placeholder.markdown(full_text)
+                                    success = True
+                                    break
+
+                            except Exception as exc:
+                                print(
+                                    f"Groq model failed "
+                                    f"({current_model}): "
+                                    f"{type(exc).__name__}"
+                                )
+                                continue
+
+                    except Exception as exc:
+                        print(
+                            f"Groq processing failed: "
+                            f"{type(exc).__name__}"
+                        )
+
+                # === المحاولة الثانية: Gemini ===
                 if not success and gemini_client:
-                    contents = []
-                    recent_msgs = st.session_state.messages[-5:]
-                    for idx, item in enumerate(recent_msgs):
-                        role = "model" if item["role"] == "assistant" else "user"
-                        parts = [types.Part.from_text(text=item["content"])]
-                        if idx == len(recent_msgs) - 1 and img_bytes:
-                            parts.append(types.Part.from_bytes(data=img_bytes, mime_type=img_mime))
-                        contents.append(types.Content(role=role, parts=parts))
 
-                    for current_model in ["gemini-3.5-flash-lite", "gemini-3.8-flash"]:
-                        try:
-                            response_stream = gemini_client.models.generate_content_stream(
-                                model=current_model,
-                                contents=contents,
-                                config=types.GenerateContentConfig(
-                                    system_instruction=system_prompt,
-                                    temperature=0.3,
+                    try:
+                        contents = []
+
+                        for idx, item in enumerate(recent_msgs):
+
+                            role = (
+                                "model"
+                                if item["role"] == "assistant"
+                                else "user"
+                            )
+
+                            parts = [
+                                types.Part.from_text(
+                                    text=item["content"]
+                                )
+                            ]
+
+                            if (
+                                idx == len(recent_msgs) - 1
+                                and img_bytes
+                            ):
+                                parts.append(
+                                    types.Part.from_bytes(
+                                        data=img_bytes,
+                                        mime_type=img_mime
+                                    )
+                                )
+
+                            contents.append(
+                                types.Content(
+                                    role=role,
+                                    parts=parts
                                 )
                             )
-                            full_text = ""
-                            for chunk in response_stream:
-                                if chunk.text:
-                                    full_text += chunk.text
-                                    message_placeholder.markdown(full_text + "▌")
-                            message_placeholder.markdown(full_text)
-                            success = True
-                            break
-                        except Exception:
-                            continue
 
+                        for current_model in [
+                            "gemini-3.5-flash-lite",
+                            "gemini-3.8-flash"
+                        ]:
+
+                            try:
+                                response_stream = (
+                                    gemini_client.models.generate_content_stream(
+                                        model=current_model,
+                                        contents=contents,
+                                        config=types.GenerateContentConfig(
+                                            system_instruction=system_prompt,
+                                            temperature=0.3
+                                        )
+                                    )
+                                )
+
+                                candidate_text = ""
+
+                                for chunk in response_stream:
+                                    if chunk.text:
+                                        candidate_text += chunk.text
+
+                                        message_placeholder.markdown(
+                                            candidate_text + "▌"
+                                        )
+
+                                if candidate_text.strip():
+                                    full_text = candidate_text
+                                    message_placeholder.markdown(full_text)
+                                    success = True
+                                    break
+
+                            except Exception as exc:
+                                print(
+                                    f"Gemini model failed "
+                                    f"({current_model}): "
+                                    f"{type(exc).__name__}"
+                                )
+                                continue
+
+                    except Exception as exc:
+                        print(
+                            f"Gemini processing failed: "
+                            f"{type(exc).__name__}"
+                        )
+
+                # === فشل جميع المحاولات ===
                 if not success:
-                    full_text = "عذراً، يوجد ضغط مؤقت على الخادم الآن. يرجى المحاولة بعد قليل أو التواصل معنا مباشرة عبر زر الواتساب بالأعلى."
+
+                    full_text = (
+                        "عذراً، يوجد ضغط مؤقت على الخادم الآن. "
+                        "يرجى المحاولة بعد قليل أو التواصل معنا "
+                        "مباشرة عبر زر الواتساب بالأعلى."
+                    )
+
                     message_placeholder.markdown(full_text)
 
-                st.session_state.messages.append({"role": "assistant", "content": full_text})
+                # === حفظ رد المساعد ===
+                st.session_state.messages.append({
+                    "role": "assistant",
+                    "content": full_text
+                })
+
 
 # ==========================================
 # التبويب 2: العروض + الأكثر طلباً تلقائياً + الأقسام + سلة واتساب
