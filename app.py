@@ -1066,48 +1066,213 @@ def log_order_to_sheet(webhook_url, product_names):
 
         return False
 
+
+import csv
+import io
+import re
+import time
+import logging
+import unicodedata
+
+from urllib.request import Request, urlopen
+
+
 def load_inventory_from_sheet(csv_url):
+    """
+    تحميل المنتجات من Google Sheets وتحويلها
+    إلى قائمة بيانات منظمة للاستخدام داخل التطبيق.
+    """
+
+    # 1. التحقق من رابط المصدر
     if not csv_url:
+        logging.warning("Inventory CSV URL is missing")
         return []
+
     try:
-        req = Request(csv_url, headers={"User-Agent": "Mozilla/5.0"})
+        # 2. تحميل بيانات CSV
+        req = Request(
+            csv_url,
+            headers={"User-Agent": "Mozilla/5.0"}
+        )
+
         with urlopen(req, timeout=10) as resp:
             content = resp.read().decode("utf-8-sig")
+
         reader = csv.DictReader(io.StringIO(content))
+
+        # 3. التحقق من وجود الأعمدة الأساسية
+        headers = {
+            (h or "").strip()
+            for h in (reader.fieldnames or [])
+        }
+
+        if "المنتج" not in headers:
+            logging.error(
+                "Inventory CSV is missing the product column"
+            )
+            return []
+
         today = get_egypt_today()
         items = []
+
+        # 4. معالجة المنتجات
         for idx, row in enumerate(reader):
-            clean_row = {(k or "").strip(): (v or "").strip() for k, v in row.items()}
-            product = clean_row.get("المنتج", "")
+
+            clean_row = {
+                (k or "").strip(): (v or "").strip()
+                for k, v in row.items()
+                if k is not None
+            }
+
+            product = clean_row.get("المنتج", "").strip()
+
             if not product:
                 continue
-            exp_date = parse_expiry_date(clean_row.get("تاريخ الانتهاء", ""))
-            if exp_date and exp_date < today:
-                continue
 
-            category = clean_row.get("القسم", "عام") or "عام"
+            # 5. التحقق من تاريخ انتهاء الصلاحية
+            expiry_text = clean_row.get("تاريخ الانتهاء", "")
+            exp_date = None
+
+            if expiry_text:
+
+                try:
+                    exp_date = parse_expiry_date(expiry_text)
+
+                except (ValueError, TypeError):
+                    logging.warning(
+                        "Invalid expiry date for product: %s | Date: %s",
+                        product,
+                        expiry_text
+                    )
+                    continue
+
+                # منع إدراج تاريخ غير صالح
+                if exp_date is None:
+                    logging.warning(
+                        "Unrecognized expiry date: %s | Product: %s",
+                        expiry_text,
+                        product
+                    )
+                    continue
+
+                # استبعاد المنتجات منتهية الصلاحية
+                if exp_date < today:
+                    continue
+
+            # 6. بيانات المنتج الأساسية
+            category = clean_row.get("القسم") or "عام"
+
             raw_price = clean_row.get("السعر", "")
             price_num = parse_price(raw_price)
-            status = clean_row.get("التوفر", "متوفر")
-            notes = clean_row.get("ملاحظات", "")
-            orders_count = parse_int(clean_row.get("عدد الطلبات", "0"))
-            is_available = not any(w in status for w in ["غير متوفر", "نفد", "نفذ", "منتهي", "لا"])
 
+            if raw_price and price_num <= 0:
+                logging.warning(
+                    "Invalid or unspecified price for product: %s",
+                    product
+                )
+
+            # 7. تحديد حالة التوفر
+            status = clean_row.get("التوفر", "").strip()
+
+            if not status:
+                status = "غير محدد"
+
+            # توحيد نص حالة التوفر
+            normalized_status = unicodedata.normalize(
+                "NFKC",
+                status
+            ).lower()
+
+            normalized_status = re.sub(
+                r"[\u064B-\u065F\u0670\u0640]",
+                "",
+                normalized_status
+            )
+
+            normalized_status = re.sub(
+                r"[أإآٱ]",
+                "ا",
+                normalized_status
+            )
+
+            normalized_status = re.sub(
+                r"\s+",
+                " ",
+                normalized_status
+            ).strip()
+
+            # الحالات التي تعني عدم التوفر
+            unavailable_terms = [
+                "غير متوفر",
+                "غير متاح",
+                "غير موجود",
+                "نفد",
+                "نفذ المخزون",
+                "منتهي",
+                "لا يوجد",
+                "لا تتوفر"
+            ]
+
+            # الحالات التي تؤكد التوفر
+            available_terms = [
+                "متوفر",
+                "متاحة",
+                "متاح",
+                "موجود",
+                "متواجدة"
+            ]
+
+            # الأولوية للحالات السلبية
+            is_unavailable = any(
+                term in normalized_status
+                for term in unavailable_terms
+            )
+
+            is_available = (
+                any(
+                    term in normalized_status
+                    for term in available_terms
+                )
+                and not is_unavailable
+            )
+
+            # 8. بقية البيانات
+            notes = clean_row.get("ملاحظات", "")
+
+            orders_count = parse_int(
+                clean_row.get("عدد الطلبات", "0")
+            )
+
+            # 9. إضافة المنتج
             items.append({
                 "id": f"item_{idx}",
                 "category": category,
                 "product": product,
                 "raw_price": raw_price,
                 "price": price_num,
-                "status": status or "متوفر",
+                "status": status,
                 "available": is_available,
                 "notes": notes,
-                "expiry": exp_date.strftime("%Y-%m-%d") if exp_date else "",
+                "expiry": (
+                    exp_date.strftime("%Y-%m-%d")
+                    if exp_date else ""
+                ),
                 "orders": orders_count,
             })
+
+        logging.info(
+            "Inventory loaded successfully: %s products",
+            len(items)
+        )
+
         return items
+
     except Exception:
+        logging.exception(
+            "Failed to load inventory from Google Sheets"
+        )
         return []
+
 
 def build_inventory_text(items, max_chars=3500):
     if not items:
