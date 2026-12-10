@@ -2920,61 +2920,246 @@ with tab_shop:
                     st.session_state.confirmed_signature = None
                     st.rerun()
 
+
 # ==========================================
 # التبويب 3: حاسبة الحوض والمعدات
 # ==========================================
-with tab_calc:
-    st.subheader("🧮 احسب سعة حوضك والمعدات المناسبة بدقة")
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        length_cm = st.number_input("الطول (سم)", min_value=15, max_value=300, value=60, step=5)
-    with c2:
-        width_cm = st.number_input("العرض (سم)", min_value=15, max_value=150, value=30, step=5)
-    with c3:
-        height_cm = st.number_input("الارتفاع (سم)", min_value=15, max_value=150, value=40, step=5)
 
+with tab_calc:
+    st.subheader("🧮 احسب سعة حوضك والمعدات المناسبة")
+
+    # === أبعاد الحوض ===
+    c1, c2, c3 = st.columns(3)
+
+    with c1:
+        length_cm = st.number_input(
+            "الطول (سم)",
+            min_value=15,
+            max_value=300,
+            value=60,
+            step=5
+        )
+
+    with c2:
+        width_cm = st.number_input(
+            "العرض (سم)",
+            min_value=15,
+            max_value=150,
+            value=30,
+            step=5
+        )
+
+    with c3:
+        height_cm = st.number_input(
+            "الارتفاع (سم)",
+            min_value=15,
+            max_value=150,
+            value=40,
+            step=5
+        )
+
+    # === نوع الحوض ===
     tank_type = st.radio(
         "نوع الأسماك أو الحوض:",
-        ["أسماك استوائية عادية", "جولدن فيش / سيكليد (فلترة أقوى)", "فايتر أو جمبري (تيار هادئ)"],
+        [
+            "أسماك استوائية عادية",
+            "جولدن فيش",
+            "سيكليد أفريقي",
+            "فايتر",
+            "جمبري",
+            "أسماك مياه باردة أخرى"
+        ],
         horizontal=True
     )
 
-    liters = round((length_cm * width_cm * height_cm) / 1000, 1)
-    gallons = round(liters * 0.264, 1)
+    # === درجات الحرارة ===
+    with st.expander("🌡️ إعدادات درجة الحرارة", expanded=True):
+        temp_c1, temp_c2 = st.columns(2)
+
+        with temp_c1:
+            room_temp = st.number_input(
+                "أقل درجة حرارة متوقعة للغرفة (°م)",
+                min_value=5.0,
+                max_value=40.0,
+                value=20.0,
+                step=1.0
+            )
+
+        with temp_c2:
+            target_temp = st.number_input(
+                "درجة حرارة الماء المستهدفة (°م)",
+                min_value=10.0,
+                max_value=35.0,
+                value=25.0,
+                step=1.0
+            )
+
+    # === حساب الحجم ===
+    gross_liters = (
+        length_cm * width_cm * height_cm
+    ) / 1000
+
+    liters = round(gross_liters, 1)
+    gallons = round(liters * 0.264172, 1)
+
+    st.caption(
+        "الحجم المعروض هندسي تقريبي قبل خصم الرمل والديكور "
+        "والمسافة الفارغة أعلى الحوض."
+    )
+
+    # === تقدير السخان ===
+    temp_difference = target_temp - room_temp
 
     standard_heaters = [25, 50, 75, 100, 150, 200, 300]
-    heater_watt = next((w for w in standard_heaters if w >= liters), int(round(liters / 50) * 50))
 
-    if "جولدن" in tank_type:
-        filter_min, filter_max = int(liters * 6), int(liters * 8)
-        filter_tip = "يُفضّل فلتر خارجي (كانستر) أو فلتر قوي بميديا بيولوجية كبيرة."
-    elif "فايتر" in tank_type:
-        filter_min, filter_max = int(liters * 2), int(liters * 3)
-        filter_tip = "يُفضّل فلتر إسفنجي بمضخة هواء أو فلتر شلال بتيار هادئ جداً."
+    heater_watt = None
+    heater_tip = ""
+
+    if temp_difference <= 0:
+        heater_tip = (
+            "درجة حرارة الغرفة تساوي أو تتجاوز درجة الماء المستهدفة. "
+            "قد لا تحتاج إلى سخان، لكن راقب حرارة الماء بترمومتر."
+        )
+
+    elif temp_difference <= 5:
+        required_watt = liters
+
+        heater_watt = next(
+            (
+                watt for watt in standard_heaters
+                if watt >= required_watt
+            ),
+            None
+        )
+
+        if heater_watt:
+            heater_tip = (
+                "تقدير مبدئي على أساس نحو 1 واط لكل لتر "
+                "عندما يكون فرق الحرارة في حدود 5 درجات. "
+                "تحقق من جدول الشركة المصنعة."
+            )
+        else:
+            heater_tip = (
+                "الحوض يحتاج قدرة أكبر من الخيارات المفردة المعروضة. "
+                "راجع جدول الشركة المصنعة، وقد يكون استخدام سخانين "
+                "مناسبين لتوزيع الحرارة."
+            )
+
     else:
-        filter_min, filter_max = int(liters * 4), int(liters * 6)
-        filter_tip = "يناسبك فلتر شلال خارجي أو فلتر داخلي/كانستر حسب حجم الحوض."
+        heater_tip = (
+            "فرق الحرارة أكبر من 5 درجات؛ لا يمكن تحديد قدرة السخان "
+            "بقاعدة واط لكل لتر وحدها. راجع جدول الشركة المصنعة "
+            "حسب حجم الماء وفرق الحرارة وظروف الحوض."
+        )
 
+    # === تقدير الفلتر ===
+    if tank_type == "جولدن فيش":
+        filter_min = int(liters * 6)
+        filter_max = int(liters * 8)
+        filter_tip = (
+            "ترشيح بيولوجي قوي مع سعة مناسبة لميديا الفلتر، "
+            "ومتابعة الأمونيا والنتريت والنترات."
+        )
+
+    elif tank_type == "سيكليد أفريقي":
+        filter_min = int(liters * 6)
+        filter_max = int(liters * 8)
+        filter_tip = (
+            "فلتر قوي بترشيح ميكانيكي وبيولوجي جيد، "
+            "مع مراعاة نوع السيكليد والحمل الحيوي."
+        )
+
+    elif tank_type in ("فايتر", "جمبري"):
+        filter_min = int(liters * 2)
+        filter_max = int(liters * 3)
+        filter_tip = (
+            "اختر فلترًا بتيار هادئ، مع حماية مدخل الفلتر "
+            "بإسفنجة مناسبة، خصوصًا لحماية صغار الجمبري."
+        )
+
+    else:
+        filter_min = int(liters * 4)
+        filter_max = int(liters * 6)
+        filter_tip = (
+            "يمكن اختيار فلتر مناسب بمعدل دوران مبدئي "
+            "مع توفير مساحة كافية للميديا البيولوجية."
+        )
+
+    # === تغيير المياه ===
     weekly_change = round(liters * 0.25, 1)
 
+    # === عرض النتائج ===
     st.divider()
-    m1, m2, m3 = st.columns(3)
-    m1.metric("💧 سعة الحوض", f"{liters} لتر", f"≈ {gallons} جالون")
-    m2.metric("🌡️ السخان المقترح", f"{heater_watt} واط", "1 واط لكل لتر")
-    m3.metric("⚙️ قوة الفلتر", f"{filter_min}-{filter_max}", "لتر / ساعة")
 
-    st.info(f"💡 **نصيحة التجهيز:** {filter_tip}\n\n🚿 **التغيير الأسبوعي المقترح (25%):** حوالي **{weekly_change} لتراً** أسبوعياً مع مزيل الكلور.")
+    m1, m2, m3 = st.columns(3)
+
+    m1.metric(
+        "💧 السعة الهندسية",
+        f"{liters} لتر",
+        f"≈ {gallons} جالون أمريكي"
+    )
+
+    m2.metric(
+        "🌡️ فرق الحرارة",
+        f"{round(temp_difference, 1)} °م"
+    )
+
+    m3.metric(
+        "⚙️ معدل دوران الفلتر",
+        f"{filter_min}-{filter_max}",
+        "لتر / ساعة (تقديري)"
+    )
+
+    if heater_watt:
+        st.info(
+            f"🌡️ **السخان التقديري:** {heater_watt} واط\n\n"
+            f"💡 {heater_tip}"
+        )
+    else:
+        st.warning(
+            f"🌡️ **لم نحدد قدرة سخان نهائية.**\n\n"
+            f"{heater_tip}"
+        )
+
+    st.info(
+        f"⚙️ **نصيحة الفلترة:** {filter_tip}\n\n"
+        f"🚿 **تغيير مبدئي للمياه:** حوالي {weekly_change} لتر "
+        "أسبوعيًا (25% من الحجم الهندسي)، "
+        "ويُعدّل حسب اختبارات الماء والحمل الحيوي."
+    )
+
+    st.caption(
+        "معدل دوران الفلتر هو معدل اسمي تقريبي؛ "
+        "التدفق الفعلي قد يقل بعد تركيب الميديا وامتلائها."
+    )
+
+    # === رسالة واتساب ===
+    heater_text = (
+        f"سخان {heater_watt} واط"
+        if heater_watt
+        else "تحديد قدرة السخان المناسبة حسب فرق الحرارة"
+    )
 
     wa_calc_text = (
-        f"السلام عليكم محل سوق الزينة، لدي حوض مقاس {length_cm}×{width_cm}×{height_cm} سم "
-        f"(سعة {liters} لتر - {tank_type})، أرغب في الاستفسار عن توفر وأسعار: "
-        f"سخان {heater_watt} واط، وفلتر بقوة {filter_min}-{filter_max} لتر/ساعة، ومزيل كلور."
+        "السلام عليكم ورحمة الله وبركاته، محل سوق الزينة 🐠\n"
+        f"لدي حوض مقاس {length_cm}×{width_cm}×{height_cm} سم "
+        f"(حجم هندسي {liters} لتر).\n"
+        f"نوع الحوض: {tank_type}\n"
+        f"أقل حرارة للغرفة: {room_temp}°م\n"
+        f"حرارة الماء المستهدفة: {target_temp}°م\n"
+        "أرغب في الاستفسار عن توفر وأسعار:\n"
+        f"- {heater_text}\n"
+        f"- فلتر بمعدل دوران {filter_min}-{filter_max} لتر/ساعة\n"
+        "- مزيل كلور مناسب.\n"
+        "يرجى مساعدتي في اختيار المعدات المناسبة."
     )
+
     st.link_button(
         "🛒 اطلب هذه المعدات عبر واتساب المحل",
         f"https://wa.me/{WHATSAPP_NUMBER}?text={quote(wa_calc_text)}",
         use_container_width=True
     )
+
 
 # ==========================================
 # التبويب 4: أداة فحص توافق الأسماك
