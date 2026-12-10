@@ -1637,39 +1637,143 @@ def load_all_references():
     return docs
 
 
-@st.cache_data(ttl=3600)
-def get_active_groq_models(_client, vision_only=False):
-    try:
-        models_resp = _client.models.list()
-        excluded = (
-            "whisper", "tts", "playai", "orpheus", "guard",
-            "safeguard", "embed", "rerank", "moderation", "audio"
-        )
-        active = [
-            m.id for m in models_resp.data
-            if not any(bad in m.id.lower() for bad in excluded)
-        ]
-        if vision_only:
-            vision_models = [m for m in active if "llama-4" in m.lower() or "vision" in m.lower()]
-            return sorted(vision_models)[:3]
 
-        priority = ("llama-4", "qwen", "gpt-oss", "llama", "kimi", "deepseek", "gemma", "mistral")
-        def sort_key(mid):
-            ml = mid.lower()
-            for idx, kw in enumerate(priority):
-                if kw in ml:
-                    return (idx, ml)
-            return (len(priority), ml)
-        return sorted(active, key=sort_key)[:4]
-    except Exception:
+import logging
+
+
+@st.cache_data(
+    ttl=3600,
+    max_entries=2,
+    show_spinner=False
+)
+def get_active_groq_models(_client, vision_only=False):
+    """
+    جلب نماذج Groq المتاحة وترتيبها حسب الأولوية.
+
+    vision_only=True:
+        إرجاع نماذج الرؤية المعتمدة فقط.
+
+    vision_only=False:
+        إرجاع أفضل أربعة نماذج مرشحة للمحادثات.
+    """
+
+    if _client is None:
         return []
 
-docs_dict = load_all_references()
-sheet_csv_url = st.secrets.get("SHEET_CSV_URL") if "SHEET_CSV_URL" in st.secrets else os.environ.get("SHEET_CSV_URL", "")
-order_webhook_url = st.secrets.get("ORDER_WEBHOOK_URL") if "ORDER_WEBHOOK_URL" in st.secrets else os.environ.get("ORDER_WEBHOOK_URL", "")
+    try:
 
-inventory_items = load_inventory_from_sheet(sheet_csv_url)
-inventory_text = build_inventory_text(inventory_items)
+        # جلب قائمة النماذج
+        models_resp = _client.models.list()
+
+        models_data = getattr(
+            models_resp,
+            "data",
+            []
+        ) or []
+
+        # استبعاد النماذج غير المخصصة للمحادثات
+        excluded = (
+            "whisper",
+            "tts",
+            "playai",
+            "orpheus",
+            "guard",
+            "safeguard",
+            "embed",
+            "rerank",
+            "moderation",
+            "audio"
+        )
+
+        active = []
+        seen = set()
+
+        for model in models_data:
+
+            model_id = str(
+                getattr(model, "id", "") or ""
+            ).strip()
+
+            if not model_id:
+                continue
+
+            model_lower = model_id.casefold()
+
+            # استبعاد النموذج إذا كان غير نشط صراحة
+            if getattr(model, "active", True) is False:
+                continue
+
+            # استبعاد النماذج غير المناسبة
+            if any(
+                keyword in model_lower
+                for keyword in excluded
+            ):
+                continue
+
+            if model_id not in seen:
+                active.append(model_id)
+                seen.add(model_id)
+
+        # =====================================
+        # نماذج تحليل الصور
+        # =====================================
+
+        if vision_only:
+
+            # قائمة محددة للنماذج الموثقة للرؤية
+            # في بيئة الإنتاج الحالية.
+            vision_allowlist = {
+                "qwen/qwen3.8-27b"
+            }
+
+            vision_models = [
+                model
+                for model in active
+                if model.casefold() in vision_allowlist
+            ]
+
+            return sorted(vision_models)[:3]
+
+        # =====================================
+        # ترتيب نماذج المحادثات
+        # =====================================
+
+        priority = (
+            "qwen",
+            "gpt-oss",
+            "llama-4",
+            "llama-3.3",
+            "llama",
+            "kimi",
+            "deepseek",
+            "gemma",
+            "mistral"
+        )
+
+        def sort_key(model_id):
+
+            model_lower = model_id.casefold()
+
+            for index, keyword in enumerate(priority):
+
+                if keyword in model_lower:
+                    return index, model_lower
+
+            return len(priority), model_lower
+
+        return sorted(
+            active,
+            key=sort_key
+        )[:4]
+
+    except Exception:
+
+        logging.exception(
+            "Failed to retrieve Groq models"
+        )
+
+        return []
+
 
 def select_relevant_knowledge(user_query, max_chars=9000):
     q = user_query.lower()
