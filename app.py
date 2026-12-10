@@ -227,12 +227,174 @@ def get_egypt_today():
     """
     return datetime.now(EGYPT_TIMEZONE).date()
 
+
+import re
+import math
+from decimal import Decimal, InvalidOperation
+
+
+# دعم الأرقام العربية والفارسية
+PRICE_DIGITS = str.maketrans(
+    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
+    "01234567890123456789"
+)
+
+
 def parse_price(raw_val):
-    if not raw_val:
+    """
+    تحويل السعر إلى رقم عشري.
+
+    يدعم:
+    - الأرقام الإنجليزية والعربية والفارسية.
+    - الفواصل الإنجليزية والعربية.
+    - العملات الشائعة.
+    - الفاصلة العشرية بنوعيها.
+    
+    يرجع 0.0 عند القيمة الفارغة أو غير الصالحة،
+    للمحافظة على توافق الدالة القديمة.
+    """
+
+    if raw_val is None or isinstance(raw_val, bool):
         return 0.0
-    cleaned = str(raw_val).translate(ARABIC_DIGITS).replace(",", "")
-    match = re.search(r"\d+(\.\d+)?", cleaned)
-    return float(match.group()) if match else 0.0
+
+    # التعامل مع الأرقام الجاهزة
+    if isinstance(raw_val, (int, float, Decimal)):
+        try:
+            value = Decimal(str(raw_val))
+
+            if not value.is_finite() or value < 0:
+                return 0.0
+
+            return float(value)
+
+        except (InvalidOperation, ValueError, TypeError):
+            return 0.0
+
+    text = str(raw_val).strip()
+
+    if not text:
+        return 0.0
+
+    # توحيد الأرقام والفواصل
+    text = text.translate(PRICE_DIGITS)
+    text = text.replace("٫", ".")
+    text = text.replace("٬", ",")
+
+    # إزالة وصف السعر في بداية النص
+    text = re.sub(
+        r"^(السعر|price)\s*[:：]?\s*",
+        "",
+        text,
+        flags=re.IGNORECASE
+    )
+
+    # إزالة العملات المعروفة
+    currencies = (
+        "جنيه مصري",
+        "ريال سعودي",
+        "جنيه",
+        "ج.م",
+        "جم",
+        "EGP",
+        "L.E",
+        "LE",
+        "ريال",
+        "ر.س"
+    )
+
+    for currency in currencies:
+        text = re.sub(
+            re.escape(currency),
+            "",
+            text,
+            flags=re.IGNORECASE
+        )
+
+    # إزالة المسافات
+    text = re.sub(r"\s+", "", text)
+
+    # قبول رقم واحد فقط، وعدم استخراج أول رقم
+    # من جملة تحتوي على أسعار متعددة
+    if not re.fullmatch(r"\+?\d[\d.,]*", text):
+        return 0.0
+
+    text = text.lstrip("+")
+
+    # عند وجود فاصلة ونقطة معاً:
+    # نعتبر آخر فاصل هو الفاصل العشري
+    if "," in text and "." in text:
+
+        if text.rfind(",") > text.rfind("."):
+            # مثال: 1.250,50
+            text = text.replace(".", "")
+            text = text.replace(",", ".")
+
+        else:
+            # مثال: 1,250.50
+            text = text.replace(",", "")
+
+    elif "," in text:
+
+        parts = text.split(",")
+
+        if len(parts) == 2:
+
+            if len(parts[1]) == 3:
+                # مثال: 1,250
+                text = "".join(parts)
+
+            elif len(parts[1]) in (1, 2):
+                # مثال: 250,50
+                text = parts[0] + "." + parts[1]
+
+            else:
+                return 0.0
+
+        else:
+
+            # دعم الفواصل المتعددة كفواصل آلاف
+            if (
+                parts[0].isdigit()
+                and all(
+                    part.isdigit() and len(part) == 3
+                    for part in parts[1:]
+                )
+            ):
+                text = "".join(parts)
+
+            else:
+                return 0.0
+
+    elif text.count(".") > 1:
+
+        # دعم الأرقام التي تستخدم النقطة لفصل الآلاف
+        parts = text.split(".")
+
+        if (
+            parts[0].isdigit()
+            and all(
+                part.isdigit() and len(part) == 3
+                for part in parts[1:]
+            )
+        ):
+            text = "".join(parts)
+
+        else:
+            return 0.0
+
+    # التحويل النهائي
+    try:
+
+        value = Decimal(text)
+
+        if not value.is_finite() or value < 0:
+            return 0.0
+
+        return float(value)
+
+    except (InvalidOperation, ValueError, OverflowError):
+        return 0.0
+
 
 def parse_int(raw_val):
     if not raw_val:
