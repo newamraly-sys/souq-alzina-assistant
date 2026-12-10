@@ -4,3 +4,4 @@ pypdf
 groq
 flask
 gunicorn
+tzdata
