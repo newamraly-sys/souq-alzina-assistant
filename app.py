@@ -1653,8 +1653,8 @@ import logging
 
 
 @st.cache_data(
-    ttl=3600,
-    max_entries=2,
+    ttl=30,
+    max_entries=4,
     show_spinner=False
 )
 def get_active_groq_models(_client, vision_only=False):
@@ -2770,9 +2770,10 @@ with tab_shop:
     with head_c1:
         st.subheader("🛒 المتوفر اليوم في محل سوق الزينة")
     with head_c2:
-        if st.button("🔄 تحديث القائمة", use_container_width=True):
-            load_inventory_from_sheet.clear()
-            st.rerun()
+    if st.button("🔄 تحديث القائمة", use_container_width=True):
+        load_inventory_from_sheet.clear()
+        st.session_state.pop("inventory_text", None)
+        st.rerun()
 
     if "cart" not in st.session_state:
         st.session_state.cart = {}
@@ -2832,7 +2833,7 @@ with tab_shop:
 
     # تحويل قائمة المنتجات المحدّثة إلى نص وتخزينه للدردشة وبناء الـ System Prompt
     if inventory_items:
-        built_inv_text = build_inventory_text(inventory_items, max_chars=7000)
+        built_inv_text = build_inventory_text(inventory_items, max_chars=8000)
         st.session_state["inventory_text"] = built_inv_text
         globals()["inventory_text"] = built_inv_text
     elif not st.session_state.get("inventory_text"):
