@@ -2563,103 +2563,103 @@ if prompt:
             full_text = ""
             success = False
 
-                # === المحاولة الأولى: Groq ===
-                if groq_client:
+            # === المحاولة الأولى: Groq ===
+            if groq_client:
 
-                    try:
-                        groq_messages = [
-                            {
-                                "role": "system",
-                                "content": system_prompt
-                            }
-                        ]
+                try:
+                    groq_messages = [
+                        {
+                            "role": "system",
+                            "content": system_prompt
+                        }
+                    ]
 
-                        for idx, item in enumerate(recent_msgs):
+                    for idx, item in enumerate(recent_msgs):
 
-                            if (
-                                idx == len(recent_msgs) - 1
-                                and img_bytes
-                            ):
-                                b64_img = base64.b64encode(
-                                    img_bytes
-                                ).decode("ascii")
+                        if (
+                            idx == len(recent_msgs) - 1
+                            and img_bytes
+                        ):
+                            b64_img = base64.b64encode(
+                                img_bytes
+                            ).decode("ascii")
 
-                                groq_messages.append({
-                                    "role": "user",
-                                    "content": [
-                                        {
-                                            "type": "text",
-                                            "text": item["content"]
-                                        },
-                                        {
-                                            "type": "image_url",
-                                            "image_url": {
-                                                "url": (
-                                                    f"data:{img_mime};"
-                                                    f"base64,{b64_img}"
-                                                )
-                                            }
+                            groq_messages.append({
+                                "role": "user",
+                                "content": [
+                                    {
+                                        "type": "text",
+                                        "text": item["content"]
+                                    },
+                                    {
+                                        "type": "image_url",
+                                        "image_url": {
+                                            "url": (
+                                                f"data:{img_mime};"
+                                                f"base64,{b64_img}"
+                                            )
                                         }
-                                    ]
-                                })
+                                    }
+                                ]
+                            })
 
-                            else:
-                                groq_messages.append({
-                                    "role": item["role"],
-                                    "content": item["content"]
-                                })
+                        else:
+                            groq_messages.append({
+                                "role": item["role"],
+                                "content": item["content"]
+                            })
 
-                        models_list = get_active_groq_models(
-                            groq_client,
-                            vision_only=bool(img_bytes)
-                        )
+                    models_list = get_active_groq_models(
+                        groq_client,
+                        vision_only=bool(img_bytes)
+                    )
 
-                        for current_model in models_list:
+                    for current_model in models_list:
 
-                            try:
-                                stream = (
-                                    groq_client.chat.completions.create(
-                                        model=current_model,
-                                        messages=groq_messages,
-                                        temperature=0.3,
-                                        stream=True
+                        try:
+                            stream = (
+                                groq_client.chat.completions.create(
+                                    model=current_model,
+                                    messages=groq_messages,
+                                    temperature=0.3,
+                                    stream=True
+                                )
+                            )
+
+                            candidate_text = ""
+
+                            for chunk in stream:
+                                if not chunk.choices:
+                                    continue
+
+                                delta = chunk.choices[0].delta.content
+
+                                if isinstance(delta, str) and delta:
+                                    candidate_text += delta
+
+                                    message_placeholder.markdown(
+                                        candidate_text + "▌"
                                     )
-                                )
 
-                                candidate_text = ""
+                            if candidate_text.strip():
+                                full_text = candidate_text
+                                message_placeholder.markdown(full_text)
+                                success = True
+                                break
 
-                                for chunk in stream:
-                                    if not chunk.choices:
-                                        continue
+                        except Exception as exc:
+                            print(
+                                f"Groq model failed "
+                                f"({current_model}): "
+                                f"{type(exc).__name__}"
+                            )
+                            continue
 
-                                    delta = chunk.choices[0].delta.content
-
-                                    if isinstance(delta, str) and delta:
-                                        candidate_text += delta
-
-                                        message_placeholder.markdown(
-                                            candidate_text + "▌"
-                                        )
-
-                                if candidate_text.strip():
-                                    full_text = candidate_text
-                                    message_placeholder.markdown(full_text)
-                                    success = True
-                                    break
-
-                            except Exception as exc:
-                                print(
-                                    f"Groq model failed "
-                                    f"({current_model}): "
-                                    f"{type(exc).__name__}"
-                                )
-                                continue
-
-                    except Exception as exc:
-                        print(
-                            f"Groq processing failed: "
-                            f"{type(exc).__name__}"
-                        )
+                except Exception as exc:
+                    print(
+                        f"Groq processing failed: "
+                        f"{type(exc).__name__}"
+                    )
                 # === المحاولة الثانية: Gemini ===
                 if not success and gemini_client:
 
