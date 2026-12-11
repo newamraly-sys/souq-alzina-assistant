@@ -2152,7 +2152,14 @@ def select_relevant_knowledge(user_query, max_chars=9000):
     return combined
 
 
-def build_system_prompt(knowledge_text):
+def build_system_prompt(knowledge_text, inventory_text=None):
+    if inventory_text is None:
+        inventory_text = (
+            globals().get("inventory_text")
+            or globals().get("INVENTORY_TEXT")
+            or (st.session_state.get("inventory_text") if "st" in globals() else None)
+            or "لا تتوفر قائمة أسعار ومخزون محدّثة حالياً؛ يُرجى التحقق من إدارة المحل."
+        )
 
     return f"""
 أنت المساعد الذكي الرسمي لـ «محل سوق الزينة»،
@@ -2269,7 +2276,6 @@ def build_system_prompt(knowledge_text):
 --- قاعدة المعرفة المعتمدة لمحل سوق الزينة ---
 {knowledge_text}
 """
-
 
 
 try:
