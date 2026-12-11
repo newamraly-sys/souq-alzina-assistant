@@ -1086,6 +1086,17 @@ import logging
 import unicodedata
 
 from urllib.request import Request, urlopen
+from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
+
+
+def _bust_csv_cache(url: str) -> str:
+    """إضافة طابع زمني للرابط لمنع Google من إرجاع نسخة CSV مخبأة"""
+    if not url:
+        return url
+    parsed = urlparse(url)
+    query = dict(parse_qsl(parsed.query))
+    query["_cb"] = str(int(time.time() // 30))
+    return urlunparse(parsed._replace(query=urlencode(query)))
 
 
 def load_inventory_from_sheet(csv_url):
@@ -1101,9 +1112,14 @@ def load_inventory_from_sheet(csv_url):
 
     try:
         # 2. تحميل بيانات CSV
+        fresh_url = _bust_csv_cache(csv_url)
         req = Request(
-            csv_url,
-            headers={"User-Agent": "Mozilla/5.0"}
+            fresh_url,
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Cache-Control": "no-cache",
+                "Pragma": "no-cache",
+            }
         )
 
         with urlopen(req, timeout=10) as resp:
@@ -1129,11 +1145,12 @@ def load_inventory_from_sheet(csv_url):
         # 4. معالجة المنتجات
         for idx, row in enumerate(reader):
 
-            clean_row = {
-                (k or "").strip(): (v or "").strip()
-                for k, v in row.items()
-                if k is not None
-            }
+            clean_row = {}
+            for k, v in row.items():
+                if k is None:
+                    continue
+                norm_k = re.sub(r"[أإآٱ]", "ا", (k or "").strip())
+                clean_row[norm_k] = (v or "").strip()
 
             product = clean_row.get("المنتج", "").strip()
 
