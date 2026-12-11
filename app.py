@@ -1293,7 +1293,7 @@ import math
 import math
 
 
-def build_inventory_text(items, max_chars=3500):
+def build_inventory_text(items, max_chars=8000):
     """
     تحويل قائمة المنتجات إلى نص منظم
     لإرساله إلى نموذج الذكاء الاصطناعي.
@@ -2830,6 +2830,14 @@ with tab_shop:
     )
     if "inventory_items" not in locals() and "inventory_items" not in globals():
         inventory_items = load_inventory_from_sheet(SHEET_CSV_URL) if SHEET_CSV_URL else []
+
+    # تحويل قائمة المنتجات المحدّثة إلى نص وتخزينه للدردشة وبناء الـ System Prompt
+    if inventory_items:
+        built_inv_text = build_inventory_text(inventory_items, max_chars=7000)
+        st.session_state["inventory_text"] = built_inv_text
+        globals()["inventory_text"] = built_inv_text
+    elif not st.session_state.get("inventory_text"):
+        st.session_state["inventory_text"] = build_inventory_text([], max_chars=7000)
 
     if not SHEET_CSV_URL:
         st.info("لم يتم ربط رابط جدول الأسعار (`SHEET_CSV_URL`) في إعدادات `Secrets` بعد.")
