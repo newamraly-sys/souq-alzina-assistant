@@ -2563,8 +2563,8 @@ if prompt:
             full_text = ""
             success = False
 
-               # === المحاولة الأولى: Groq ===
-               if groq_client:
+                # === المحاولة الأولى: Groq ===
+                if groq_client:
 
                     try:
                         groq_messages = [
@@ -2660,7 +2660,6 @@ if prompt:
                             f"Groq processing failed: "
                             f"{type(exc).__name__}"
                         )
-
                 # === المحاولة الثانية: Gemini ===
                 if not success and gemini_client:
 
