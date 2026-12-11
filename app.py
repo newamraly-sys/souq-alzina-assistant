@@ -2770,10 +2770,10 @@ with tab_shop:
     with head_c1:
         st.subheader("🛒 المتوفر اليوم في محل سوق الزينة")
     with head_c2:
-    if st.button("🔄 تحديث القائمة", use_container_width=True):
-        load_inventory_from_sheet.clear()
-        st.session_state.pop("inventory_text", None)
-        st.rerun()
+        if st.button("🔄 تحديث القائمة", use_container_width=True):
+            load_inventory_from_sheet.clear()
+            st.session_state.pop("inventory_text", None)
+            st.rerun()
 
     if "cart" not in st.session_state:
         st.session_state.cart = {}
