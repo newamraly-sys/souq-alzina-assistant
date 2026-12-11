@@ -3312,8 +3312,7 @@ with tab_compat:
             )
         else:
             st.warning("نطاق الحرارة غير متوفر أو غير صالح في قاعدة البيانات.")
-
-      if (
+if (
             isinstance(min_l, (int, float))
             and not isinstance(min_l, bool)
             and min_l > 0
