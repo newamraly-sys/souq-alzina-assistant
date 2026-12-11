@@ -2563,7 +2563,7 @@ if prompt:
             full_text = ""
             success = False
 
-                # === المحاولة الأولى: Groq ===
+               # === المحاولة الأولى: Groq ===
                 if groq_client:
 
                     try:
