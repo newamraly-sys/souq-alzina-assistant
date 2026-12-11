@@ -2797,14 +2797,12 @@ with tab_shop:
                         elif it["id"] in st.session_state.cart:
                             del st.session_state.cart[it["id"]]
 
+    SHEET_CSV_URL = (
+        st.secrets.get("SHEET_CSV_URL", "")
+        if hasattr(st, "secrets") and "SHEET_CSV_URL" in st.secrets
+        else os.environ.get("SHEET_CSV_URL", "")
+    )
     if not SHEET_CSV_URL:
-        st.info("لم يتم ربط رابط جدول الأسعار (`SHEET_CSV_URL`) في إعدادات `Secrets` بعد.")
-    elif not inventory_items:
-        st.warning("تعذّر قراءة المنتجات من الجدول. تأكد من صحة رابط `output=csv` وأن الصف الأول يحتوي على العناوين المطلوبة.")
-    else:
-        live_boost = get_live_order_boost()
-        for it in inventory_items:
-            it["effective_orders"] = it["orders"] + live_boost.get(it["product"], 0)
         st.info("لم يتم ربط رابط جدول الأسعار (`SHEET_CSV_URL`) في إعدادات `Secrets` بعد.")
     elif not inventory_items:
         st.warning("تعذّر قراءة المنتجات من الجدول. تأكد من صحة رابط `output=csv` وأن الصف الأول يحتوي على العناوين المطلوبة.")
