@@ -3161,43 +3161,146 @@ with tab_calc:
     )
 
 
+
 # ==========================================
 # التبويب 4: أداة فحص توافق الأسماك
 # ==========================================
+
 with tab_compat:
     st.subheader("🐠 اختبر توافق الأسماك قبل الشراء")
+
     selected_fish = st.multiselect(
-        "اختر نوعين أو أكثر من القائمة:",
+        "اختر نوعًا أو أكثر من القائمة:",
         options=list(FISH_DB.keys()),
         placeholder="اضغط لاختيار أنواع الأسماك..."
     )
 
     if len(selected_fish) == 1:
-        info = FISH_DB[selected_fish[0]]
-        st.info(f"**{selected_fish[0]}:** الحرارة المثالية **{info['temp'][0]}-{info['temp'][1]} م°** | أقل حجم حوض: **{info['min_l']} لتراً**.\n\n📌 {info['note']}")
-    elif len(selected_fish) >= 2:
-        issues, warnings, temp_range, min_l = check_compatibility(selected_fish)
+        name = selected_fish[0]
+        info = FISH_DB.get(name, {})
 
-        if issues:
-            st.error("### ⛔ غير متوافقة معاً")
-            for err in issues:
-                st.markdown(err)
-        elif warnings:
-            st.warning("### ⚠️ متوافقة بشروط وتحذيرات")
-            for w in warnings:
-                st.markdown(w)
+        temp = info.get("temp")
+        min_l = info.get("min_l")
+        note = info.get("note", "لا توجد ملاحظات مسجلة لهذا النوع.")
+
+        st.info(f"**{name}**")
+
+        if (
+            isinstance(temp, (list, tuple))
+            and len(temp) == 2
+            and all(
+                isinstance(x, (int, float)) and not isinstance(x, bool)
+                for x in temp
+            )
+        ):
+            st.markdown(
+                f"- 🌡️ **نطاق الحرارة المسجل:** "
+                f"{temp[0]}-{temp[1]}°م"
+            )
         else:
-            st.success("### ✅ متوافقة تماماً ويمكن تربيتها معاً!")
+            st.warning("نطاق الحرارة غير متوفر أو غير صالح في قاعدة البيانات.")
 
-        if temp_range[0] <= temp_range[1]:
-            st.markdown(f"- **🌡️ درجة الحرارة المشتركة المناسبة:** من **{temp_range[0]}** إلى **{temp_range[1]} م°**")
-        st.markdown(f"- **📐 الحد الأدنى لحجم الحوض المقترح:** **{min_l} لتراً** فأكثر")
+        if (
+            isinstance(min_l, (int, float))
+            and not isinstance(min_l, bool)
+            and min_l > 0
+        ):
+            st.markdown(
+                f"- 📐 **الحجم المبدئي المسجل للحوض:** {min_l} لتر"
+            )
+        else:
+            st.warning("لا تتوفر قيمة صالحة لحجم الحوض في قاعدة البيانات.")
 
+        st.markdown(f"📌 **ملاحظات:** {note}")
+
+    elif len(selected_fish) >= 2:
+        issues, warnings, temp_range, min_l = check_compatibility(
+            selected_fish
+        )
+
+        issues = issues or []
+        warnings = warnings or []
+
+        # === نتيجة التوافق ===
+        if issues:
+            st.error("### ⛔ توجد تعارضات بين الأنواع المختارة")
+            for err in issues:
+                st.markdown(f"- {err}")
+
+        if warnings:
+            st.warning("### ⚠️ تحذيرات وشروط يجب مراعاتها")
+            for warning in warnings:
+                st.markdown(f"- {warning}")
+
+        if not issues and not warnings:
+            st.success(
+                "### ✅ لم تُكتشف تعارضات معروفة وفق البيانات المتاحة."
+            )
+            st.caption(
+                "هذه النتيجة لا تعني ضمان التوافق الكامل؛ "
+                "يجب مراعاة السلوك والحجم البالغ ومتطلبات الماء."
+            )
+
+        # === نطاق الحرارة ===
+        valid_temp_range = (
+            isinstance(temp_range, (list, tuple))
+            and len(temp_range) == 2
+            and all(
+                isinstance(x, (int, float)) and not isinstance(x, bool)
+                for x in temp_range
+            )
+            and temp_range[0] <= temp_range[1]
+        )
+
+        if valid_temp_range:
+            st.markdown(
+                f"- **🌡️ نطاق الحرارة المشترك المسجل:** "
+                f"من **{temp_range[0]}** إلى **{temp_range[1]}°م**"
+            )
+        else:
+            st.warning(
+                "لا يمكن تحديد نطاق حرارة مشترك موثوق "
+                "بناءً على البيانات الحالية."
+            )
+
+        # === حجم الحوض ===
+        if (
+            isinstance(min_l, (int, float))
+            and not isinstance(min_l, bool)
+            and min_l > 0
+        ):
+            st.markdown(
+                f"- **📐 الحد المبدئي المسجل لحجم الحوض:** "
+                f"**{min_l} لتر فأكثر**"
+            )
+            st.caption(
+                "هذا الرقم لا يمثل ضمانًا لكفاية الحوض؛ "
+                "يجب مراجعة أبعاد الحوض وعدد الأسماك وحجمها عند البلوغ."
+            )
+        else:
+            st.warning(
+                "لا يمكن تحديد حجم حوض مبدئي موثوق "
+                "بسبب نقص البيانات أو عدم صلاحيتها."
+            )
+
+        # === ملاحظات الأنواع ===
         with st.expander("📋 ملاحظات سريعة عن كل نوع اخترته"):
             for name in selected_fish:
-                st.markdown(f"- **{name}:** {FISH_DB[name]['note']}")
+                info = FISH_DB.get(name, {})
+                note = info.get(
+                    "note",
+                    "لا توجد ملاحظات مسجلة لهذا النوع."
+                )
+                st.markdown(f"- **{name}:** {note}")
 
-        wa_compat_text = f"السلام عليكم محل سوق الزينة، أرغب في الاستفسار عن توفر وأسعار هذه الأنواع: {'، '.join(selected_fish)}."
+        # === رسالة واتساب ===
+        wa_compat_text = (
+            "السلام عليكم ورحمة الله وبركاته، محل سوق الزينة 🐠\n"
+            "أرغب في الاستفسار عن توفر وأسعار الأنواع التالية:\n"
+            f"{'، '.join(selected_fish)}\n"
+            "وأرغب في معرفة مدى ملاءمتها للتربية معًا."
+        )
+
         st.link_button(
             "💬 استفسر عن توفر هذه الأنواع عبر واتساب",
             f"https://wa.me/{WHATSAPP_NUMBER}?text={quote(wa_compat_text)}",
