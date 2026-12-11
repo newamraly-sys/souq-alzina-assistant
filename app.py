@@ -2802,6 +2802,9 @@ with tab_shop:
         if hasattr(st, "secrets") and "SHEET_CSV_URL" in st.secrets
         else os.environ.get("SHEET_CSV_URL", "")
     )
+    if "inventory_items" not in locals() and "inventory_items" not in globals():
+        inventory_items = load_inventory_from_sheet(SHEET_CSV_URL) if SHEET_CSV_URL else []
+
     if not SHEET_CSV_URL:
         st.info("لم يتم ربط رابط جدول الأسعار (`SHEET_CSV_URL`) في إعدادات `Secrets` بعد.")
     elif not inventory_items:
@@ -2810,7 +2813,6 @@ with tab_shop:
         live_boost = get_live_order_boost()
         for it in inventory_items:
             it["effective_orders"] = it["orders"] + live_boost.get(it["product"], 0)
-
         non_offer_cats = list(dict.fromkeys(it["category"] for it in inventory_items if not is_offer_category(it["category"])))
         offer_cats = list(dict.fromkeys(it["category"] for it in inventory_items if is_offer_category(it["category"])))
         filter_options = ["الكل"] + (["🔥 العروض"] if offer_cats else []) + ["⭐ الأكثر طلباً"] + non_offer_cats
