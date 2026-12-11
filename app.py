@@ -3244,9 +3244,8 @@ with tab_compat:
                 for x in temp
             )
         ):
-            st.write(f"🌡️ **الحرارة المناسبة:** {temp[0]} – {temp[1]} م°")
             st.markdown(
-                f"- 🌡️ **نطاق الحرارة المسجل:** {temp[0]}-{temp[1]}°م"
+                f"- **🌡️ نطاق الحرارة المسجل:** من **{temp[0]}** إلى **{temp[1]}°م**"
             )
         else:
             st.warning("نطاق الحرارة غير متوفر أو غير صالح في قاعدة البيانات.")
@@ -3256,15 +3255,13 @@ with tab_compat:
             and not isinstance(min_l, bool)
             and min_l > 0
         ):
-            st.write(f"🪣 **الحد الأدنى لحجم الحوض:** {min_l} لتر")
             st.markdown(
-                f"- 📐 **الحجم المبدئي المسجل للحوض:** {min_l} لتر"
+                f"- **📐 الحجم المبدئي المسجل للحوض:** {min_l} لتر"
             )
         else:
             st.warning("لا تتوفر قيمة صالحة لحجم الحوض في قاعدة البيانات.")
 
-        st.write(f"📝 **ملاحظات:** {note}")
-        st.markdown(f"📌 **ملاحظات:** {note}")
+        st.markdown(f"- **📌 ملاحظات:** {note}")
 
     elif len(selected_fish) > 1:
         temps = []
@@ -3313,23 +3310,92 @@ with tab_compat:
                 "تم الجمع بين أسماك مياه باردة وأسماك استوائية؛ يُنصح بالفصل لاختلاف الحرارة والبيئة."
             )
 
+        temp_range = None
         if temps:
             overlap_low = max(t[1] for t in temps)
             overlap_high = min(t[2] for t in temps)
             if overlap_low <= overlap_high:
-                st.success(
-                    f"🌡️ **نطاق الحرارة المشترك:** {overlap_low} – {overlap_high} م°"
-                )
+                temp_range = (overlap_low, overlap_high)
             else:
                 warnings.append(
                     "⚠️ لا يوجد نطاق حرارة مشترك مريح بين جميع الأنواع المختارة."
                 )
-        else:
-            st.warning("نطاق الحرارة غير متوفر أو غير صالح في قاعدة البيانات.")
 
-        if max_min_l > 0:
-            st.info(f"🪣 **الحد الأدنى المقترح لحجم الحوض:** {max_min_l} لتر فأكثر")
-            st.markdown(f"- 📐 **الحد الأدنى المقترح لحجم الحوض:** {max_min_l} لتر")
+        min_l = max_min_l if max_min_l > 0 else None
+
+        if (
+            "check_compatibility" in globals()
+            and callable(globals()["check_compatibility"])
+        ):
+            result = check_compatibility(selected_fish)
+            if isinstance(result, (list, tuple)) and len(result) == 4:
+                extra_issues, extra_warnings, extra_temp_range, extra_min_l = result
+                issues.extend(extra_issues or [])
+                warnings.extend(extra_warnings or [])
+
+                if (
+                    isinstance(extra_temp_range, (list, tuple))
+                    and len(extra_temp_range) == 2
+                    and all(
+                        isinstance(x, (int, float)) and not isinstance(x, bool)
+                        for x in extra_temp_range
+                    )
+                ):
+                    temp_range = extra_temp_range
+
+                if (
+                    isinstance(extra_min_l, (int, float))
+                    and not isinstance(extra_min_l, bool)
+                    and extra_min_l > 0
+                ):
+                    min_l = max(min_l or 0, extra_min_l)
+
+        for issue in issues:
+            st.error(f"⛔ {issue}")
+
+        for warning in warnings:
+            st.warning(warning)
+
+        if not issues and not warnings:
+            st.success(
+                "### ✅ لم تُكتشف تعارضات معروفة وفق البيانات المتاحة."
+            )
+            st.caption(
+                "هذه النتيجة لا تعني ضمان التوافق الكامل؛ "
+                "يجب مراعاة السلوك والحجم البالغ ومتطلبات الماء."
+            )
+        else:
+            st.caption(
+                "هذه النتيجة لا تعني ضمان التوافق الكامل؛ "
+                "يجب مراعاة السلوك والحجم البالغ ومتطلبات الماء."
+            )
+
+        # === نطاق الحرارة ===
+        valid_temp_range = (
+            isinstance(temp_range, (list, tuple))
+            and len(temp_range) == 2
+            and all(
+                isinstance(x, (int, float)) and not isinstance(x, bool)
+                for x in temp_range
+            )
+            and temp_range[0] <= temp_range[1]
+        )
+
+        if valid_temp_range:
+            st.markdown(
+                f"- **🌡️ نطاق الحرارة المشترك المسجل:** "
+                f"من **{temp_range[0]}** إلى **{temp_range[1]}°م**"
+            )
+        else:
+            st.warning(
+                "لا يمكن تحديد نطاق حرارة مشترك موثوق "
+                "بناءً على البيانات الحالية."
+            )
+
+        if isinstance(min_l, (int, float)) and not isinstance(min_l, bool) and min_l > 0:
+            st.markdown(
+                f"- **📐 الحد الأدنى المقترح لحجم الحوض:** **{min_l} لتر** فأكثر"
+            )
         else:
             st.warning("لا تتوفر قيمة صالحة لحجم الحوض في قاعدة البيانات.")
 
