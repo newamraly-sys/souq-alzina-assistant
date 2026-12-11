@@ -2464,100 +2464,104 @@ with tab_chat:
 
             st.markdown(msg["content"])
 
-    # === استقبال السؤال ===
-    prompt = st.chat_input(
-        "اكتب سؤالك هنا (أو اسأل عن الأسعار والعروض والصور)..."
+    # === استقبال السؤال (في المستوى الرئيسي ليثبت في الأسفل) ===
+prompt = st.chat_input(
+    "اكتب سؤالك هنا (أو اسأل عن الأسعار والعروض والصور)..."
+)
+
+is_example = False
+analyze_requested = bool(st.session_state.get("analyze_image_now", False))
+
+if st.session_state.get("selected_example"):
+    prompt = st.session_state.selected_example
+    st.session_state.selected_example = None
+    is_example = True
+
+elif analyze_requested:
+    if uploaded_file is not None and not prompt:
+        prompt = (
+            "افحص هذه الصورة: ما نوع السمكة أو المشكلة "
+            "أو الطحالب الظاهرة فيها؟ وما النصائح والإسعافات "
+            "المناسبة؟ اذكر حدود التشخيص إذا لم تكن الصورة كافية."
+        )
+
+# لا نسمح ببقاء طلب تحليل الصورة معلقًا
+st.session_state.analyze_image_now = False
+
+# === معالجة السؤال ===
+if prompt:
+
+    img_bytes = None
+    img_mime = None
+
+    # لا نرفق الصورة تلقائيًا مع الأسئلة الجاهزة
+    if uploaded_file is not None and not is_example:
+        img_bytes = uploaded_file.getvalue()
+        img_mime = uploaded_file.type or "image/jpeg"
+
+        # تغيير مفتاح أداة الرفع لتفريغ الصورة بعد استخدامها
+        st.session_state.uploader_key = st.session_state.get("uploader_key", 0) + 1
+
+    # === تسجيل السؤال ===
+    try:
+        log_question_to_sheet(
+            order_webhook_url,
+            prompt,
+            has_image=bool(img_bytes),
+        )
+    except Exception as exc:
+        print(f"Question logging failed: {type(exc).__name__}")
+
+    # === حفظ رسالة العميل ===
+    st.session_state.messages.append({
+        "role": "user",
+        "content": prompt,
+        "image_bytes": img_bytes,
+        "image_mime": img_mime,
+    })
+
+    with st.chat_message("user"):
+        if img_bytes:
+            st.image(img_bytes, width=240)
+        st.markdown(prompt)
+
+    # === تجهيز المعرفة والسياق وقائمة الأسعار المحدّثة ===
+    relevant_kb = select_relevant_knowledge(prompt)
+    current_inventory_text = (
+        st.session_state.get("inventory_text")
+        or globals().get("inventory_text")
+        or globals().get("INVENTORY_TEXT")
+        or ""
+    )
+    system_prompt = build_system_prompt(
+        relevant_kb,
+        inventory_text=current_inventory_text,
     )
 
-    is_example = False
-    analyze_requested = st.session_state.analyze_image_now
+    recent_msgs = st.session_state.messages[-5:]
 
-    if st.session_state.selected_example:
-        prompt = st.session_state.selected_example
-        st.session_state.selected_example = None
-        is_example = True
+    # === توليد رد المساعد ===
+    with st.chat_message("assistant"):
 
-    elif analyze_requested:
-        if uploaded_file is not None:
-            if not prompt:
-                prompt = (
-                    "افحص هذه الصورة: ما نوع السمكة أو المشكلة "
-                    "أو الطحالب الظاهرة فيها؟ وما النصائح والإسعافات "
-                    "المناسبة؟ اذكر حدود التشخيص إذا لم تكن الصورة كافية."
-                )
-        st.session_state.analyze_image_now = False
+        if not groq_client and not gemini_client:
 
-    # لا نسمح ببقاء طلب تحليل الصورة معلقًا
-    st.session_state.analyze_image_now = False
-
-    # === معالجة السؤال ===
-    if prompt:
-
-        img_bytes = None
-        img_mime = None
-
-        # لا نرفق الصورة تلقائيًا مع الأسئلة الجاهزة
-        if uploaded_file is not None and not is_example:
-            img_bytes = uploaded_file.getvalue()
-            img_mime = uploaded_file.type or "image/jpeg"
-
-            # تغيير مفتاح أداة الرفع لتفريغ الصورة بعد استخدامها
-            st.session_state.uploader_key += 1
-
-        # === تسجيل السؤال ===
-        try:
-            log_question_to_sheet(
-                order_webhook_url,
-                prompt,
-                has_image=bool(img_bytes)
-            )
-        except Exception as exc:
-            print(
-                f"Question logging failed: {type(exc).__name__}"
+            full_text = (
+                "عذراً، لم يتم ضبط مفاتيح التشغيل "
+                "في إعدادات التطبيق بعد."
             )
 
-        # === حفظ رسالة العميل ===
-        st.session_state.messages.append({
-            "role": "user",
-            "content": prompt,
-            "image_bytes": img_bytes,
-            "image_mime": img_mime
-        })
+            st.error(full_text)
 
-        with st.chat_message("user"):
-            if img_bytes:
-                st.image(img_bytes, width=240)
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": full_text,
+            })
 
-            st.markdown(prompt)
+        else:
 
-        # === توليد رد المساعد ===
-        with st.chat_message("assistant"):
-
-            if not groq_client and not gemini_client:
-
-                full_text = (
-                    "عذراً، لم يتم ضبط مفاتيح التشغيل "
-                    "في إعدادات التطبيق بعد."
-                )
-
-                st.error(full_text)
-
-                st.session_state.messages.append({
-                    "role": "assistant",
-                    "content": full_text
-                })
-
-            else:
-
-                message_placeholder = st.empty()
-                full_text = ""
-                success = False
-
-                # === تجهيز المعرفة والسياق ===
-                relevant_kb = select_relevant_knowledge(prompt)
-                system_prompt = build_system_prompt(relevant_kb)
-
-                recent_msgs = st.session_state.messages[-5:]
+            message_placeholder = st.empty()
+            full_text = ""
+            success = False
 
                 # === المحاولة الأولى: Groq ===
                 if groq_client:
