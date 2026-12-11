@@ -2342,7 +2342,7 @@ with top_col1:
     )
 
 with top_col2:
-        if st.button(
+if st.button(
         "🔄 محادثة جديدة",
         use_container_width=True,
         key="new_conversation_button",
