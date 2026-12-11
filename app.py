@@ -3350,10 +3350,10 @@ with tab_compat:
                 ):
                     min_l = max(min_l or 0, extra_min_l)
 
-        for issue in issues:
+        for issue in list(dict.fromkeys(issues or [])):
             st.error(f"⛔ {issue}")
 
-        for warning in warnings:
+        for warning in list(dict.fromkeys(warnings or [])):
             st.warning(warning)
 
         if not issues and not warnings:
@@ -3430,10 +3430,10 @@ with tab_compat:
                         f"- 📐 **الحد الأدنى المقترح لحجم الحوض:** {extra_min_l} لتر"
                     )
 
-        for issue in issues:
+       for issue in list(dict.fromkeys(issues or [])):
             st.error(f"⛔ {issue}")
 
-        for warning in warnings:
+        for warning in list(dict.fromkeys(warnings or [])):
             st.warning(warning)
 
         if not issues and not warnings:
