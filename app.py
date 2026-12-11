@@ -2564,7 +2564,7 @@ if prompt:
             success = False
 
                # === المحاولة الأولى: Groq ===
-                if groq_client:
+               if groq_client:
 
                     try:
                         groq_messages = [
