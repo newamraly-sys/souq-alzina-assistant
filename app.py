@@ -2342,14 +2342,14 @@ with top_col1:
     )
 
 with top_col2:
-if st.button(
+    if st.button(
         "🔄 محادثة جديدة",
         use_container_width=True,
         key="new_conversation_button",
-        ):
+    ):
         st.session_state.messages = []
         st.session_state.selected_example = None
-        st.session_state.uploader_key = st.session_state.get("uploader_key", 0) + 1
+        st.session_state.uploader_key = st.session_state.get("uploader_key", 0) + 1)
         st.rerun()
 
 
