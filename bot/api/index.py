@@ -156,12 +156,23 @@ def get_compact_catalog_for_prompt():
     items = INVENTORY_CACHE.get("items", [])
     if not items:
         return "لا توجد منتجات مسجلة في الشيت حالياً."
-    
+
     entries = []
-    for it in items[:70]:
-        aliases = f" (بدائل: {it['aliases']})" if it.get("aliases") else ""
-        entries.append(f"• {it['product']} [{it['category']}]{aliases}")
+    for it in items[:150]:
+        product = it.get("product", "")
+        cat = it.get("category", "عام")
+        price = it.get("price", "تواصل للسعر")
+        status = it.get("status", "متوفر")
+        aliases = f" | بدائل: {it['aliases']}" if it.get("aliases") else ""
+        entries.append(f"• {product} [{cat}] — السعر: {price} ج — الحالة: {status}{aliases}")
     return "\n".join(entries)
+
+def _norm_ar_text(s: str) -> str:
+    s = (s or "").translate(ARABIC_DIGITS).lower().strip()
+    s = re.sub(r"[إأآا]", "ا", s)
+    s = s.replace("ة", "ه").replace("ى", "ي")
+    s = re.sub(r"[^\w\s]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
 
 def search_catalog_fallback(prompt):
     """خط دفاع مجاني: الرد المباشر بأسعار وتوفر الأصناف عند تعطل الذكاء الاصطناعي"""
@@ -170,79 +181,128 @@ def search_catalog_fallback(prompt):
     if not items:
         return None
 
-    p_clean = prompt.lower()
-    matches = []
-    for it in items:
-        prod_name = it["product"].lower()
-        aliases = it.get("aliases", "").lower()
-        if any(w in p_clean for w in prod_name.split() if len(w) > 2) or (aliases and any(a.strip() in p_clean for a in aliases.split(","))):
-            matches.append(it)
+    p_norm = _norm_ar_text(prompt)
+    if not p_norm:
+        return None
 
-    if matches:
-        reply_lines = ["أهلاً بك في محل «سوق الزينة» 🐠\nإليك تفاصيل الأصناف المطلوبة المتوفرة حالياً:"]
-        for m in matches[:3]:
-            reply_lines.append(f"▫️ *{m['product']}* ({m['category']})\n   السعر: *{m['price']} ج* | الحالة: {m['status']}")
-            if m.get("specs"):
-                reply_lines.append(f"   ℹ️ المواصفات: {m['specs'][:120]}")
-        reply_lines.append(f"\nللحجز أو الاستفسار المباشر، يسعدنا تواصلك مع إدارة المحل:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}")
-        return "\n".join(reply_lines)
-    return None
+    p_tokens = {w for w in p_norm.split() if len(w) >= 2}
+    scored = []
+
+    for it in items:
+        prod_norm = _norm_ar_text(it.get("product", ""))
+        aliases_norm = _norm_ar_text(it.get("aliases", ""))
+        cat_norm = _norm_ar_text(it.get("category", ""))
+
+        score = 0
+        if prod_norm and prod_norm in p_norm:
+            score += 10
+        if aliases_norm:
+            for a in aliases_norm.split(","):
+                a_clean = a.strip()
+                if a_clean and a_clean in p_norm:
+                    score += 8
+
+        prod_tokens = {w for w in prod_norm.split() if len(w) >= 2}
+        common = p_tokens & prod_tokens
+        if common:
+            score += len(common) * 2
+
+        if cat_norm and any(w in p_norm for w in cat_norm.split() if len(w) >= 3):
+            score += 1
+
+        if score > 0:
+            is_avail = "غير" not in (it.get("status") or "")
+            scored.append((1 if is_avail else 0, score, it))
+
+    if not scored:
+        return None
+
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    top_matches = [x[2] for x in scored[:5]]
+
+    reply_lines = ["أهلاً بك في محل «سوق الزينة» 🐠\nإليك أحدث بيانات الأصناف المطابقة من القائمة:"]
+    for m in top_matches:
+        status_val = m.get("status") or "متوفر"
+        price_val = m.get("price") or "تواصل للسعر"
+        reply_lines.append(f"▫️ *{m['product']}* ({m.get('category', 'عام')})\n   السعر: *{price_val} ج* | الحالة: *{status_val}*")
+        if m.get("specs"):
+            reply_lines.append(f"   ℹ️ المواصفات: {m['specs'][:120]}")
+
+    reply_lines.append(f"\nللحجز أو الاستفسار المباشر، يسعدنا تواصلك مع إدارة المحل:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}")
+    return "\n".join(reply_lines)
 
 def get_direct_drive_url(drive_url):
-    if not drive_url:
+    url = (drive_url or "").strip()
+    if not url:
         return ""
-    m = re.search(r'/d/([a-zA-Z0-9_-]+)', drive_url) or re.search(r'id=([a-zA-Z0-9_-]+)', drive_url)
+    m = re.search(r'/d/([a-zA-Z0-9_-]+)', url) or re.search(r'[?&]id=([a-zA-Z0-9_-]+)', url)
     if m:
         return f"https://lh3.googleusercontent.com/d/{m.group(1)}"
-    return drive_url
+    return url
 
-# ==========================================
-# 4. محرك الردود المجاني (Groq + Gemini Safe)
-# ==========================================
 def get_active_groq_models(img_bytes=False):
     global WORKING_GROQ_MODEL
+    if not groq_client:
+        return []
     if not img_bytes and WORKING_GROQ_MODEL:
         return [WORKING_GROQ_MODEL]
+
+    fallback_text = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+    fallback_vision = ["meta-llama/llama-4-scout-17b-16e-instruct"]
+
     try:
         all_models = [m.id for m in groq_client.models.list().data]
         skip = ("whisper", "tts", "guard", "embed", "playai", "orpheus")
         chat_models = [m for m in all_models if not any(s in m.lower() for s in skip)]
+        if not chat_models:
+            return fallback_vision if img_bytes else fallback_text
+
         if img_bytes:
             vision = [m for m in chat_models if any(k in m.lower() for k in ("vision", "llama-4", "scout", "maverick"))]
-            return (vision + [m for m in chat_models if m not in vision])[:3]
+            return vision[:3] if vision else fallback_vision
+
         preferred = [m for m in chat_models if any(k in m.lower() for k in ("llama-3.3-70b", "llama-3.1-8b", "llama", "qwen"))]
         ordered = preferred + [m for m in chat_models if m not in preferred]
-        return ordered[:4]
+        return ordered[:4] if ordered else fallback_text
     except Exception as e:
         print("GROQ_LIST_ERROR:", repr(e), flush=True)
-        return ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+        return fallback_vision if img_bytes else fallback_text
 
-def select_relevant_knowledge(user_query, max_chars=4000):
-    q = user_query.lower()
+def select_relevant_knowledge(user_query, max_chars=3000):
+    q = _norm_ar_text(user_query)
     selected, used = [], set()
+
     for k, v in DOCS_DICT.items():
-        if "shop" in k.lower() or "01_" in k.lower():
+        kl = k.lower()
+        if "shop" in kl or "01_" in kl:
             selected.append(v)
             used.add(k)
+
     routes = [
-        (["قط", "قطة", "كلب", "طائر", "طيور", "سلحفاة", "سلاحف"], ["pet", "cat", "bird", "03_", "06_"]),
-        (["مرض", "علاج", "نقط", "تعفن", "فطريات", "مات", "صورة", "تشخيص"], ["disease", "05_", "02_"]),
-        (["فلتر", "ميديا", "نيتروجين", "أمونيا", "كلور", "تغيير"], ["water", "filtration", "07_", "02_"]),
-        (["نبات", "مزروع", "طحالب", "إضاءة", "سماد"], ["planted", "algae", "08_"]),
-        (["أكل", "طعام", "تغذية", "تفريخ", "بيض", "ولادة"], ["nutrition", "breeding", "09_"]),
+        (["قط", "قطه", "كلب", "طائر", "طيور", "سلحفاه", "سلاحف"], ["pet", "cat", "bird", "03_", "06_"]),
+        (["مرض", "علاج", "نقط", "تعفن", "فطريات", "مات", "صوره", "تشخيص"], ["disease", "05_", "02_"]),
+        (["فلتر", "ميديا", "نيتروجين", "امونيا", "كلور", "تغيير"], ["water", "filtration", "07_", "02_"]),
+        (["نبات", "مزروع", "طحالب", "اضاءه", "سماد"], ["planted", "algae", "08_"]),
+        (["اكل", "طعام", "تغذيه", "تفريخ", "بيض", "ولاده"], ["nutrition", "breeding", "09_"]),
         (["حساب", "لتر", "سخان", "واط", "كهرباء", "انقطاع"], ["equipment", "emergencies", "10_"]),
-        (["سمك", "أسماك", "جولدن", "جوبي", "فايتر", "توافق"], ["fish", "compat", "02_", "04_"]),
+        (["سمك", "اسماك", "جولدن", "جوبي", "فايتر", "توافق"], ["fish", "compat", "02_", "04_"]),
     ]
+
     for keywords, tags in routes:
         if any(w in q for w in keywords):
             for k, v in DOCS_DICT.items():
                 if k not in used and any(t in k.lower() for t in tags):
                     selected.append(v)
                     used.add(k)
+
     if len(selected) <= 1:
         for k, v in DOCS_DICT.items():
-            if k not in used:
+            if k not in used and any(t in k.lower() for t in ("02_", "07_", "10_")):
                 selected.append(v)
+                used.add(k)
+                if len(selected) >= 3:
+                    break
+
     return "\n\n".join(selected)[:max_chars]
 
 def build_system_prompt(knowledge_text):
@@ -350,11 +410,8 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
     # 4. رسالة الطوارئ عند انقطاع الاتصال التام
     return f"أهلاً بك في محل سوق الزينة 🐠\nيسعدنا تواصلك مع إدارة المحل مباشرة لإفادتك فوراً:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}"
 
-# ==========================================
-# 5. محرك فحص الفواتير المجاني للمدير (ADMIN OCR)
-# ==========================================
 def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
-    """قراءة وتحليل الفواتير بدقة مجاناً عبر نموذج الرؤية gemini-3.8-flash المعتمد فقط"""
+    """قراءة وتحليل الفواتير بدقة عبر نماذج الرؤية المعتمدة مع إخراج JSON"""
     if not gemini_client:
         return None, "مفتاح GEMINI_API_KEY غير مضبوط بالسيرفر."
 
@@ -389,6 +446,7 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
 2. اعزل كود المورد في supplier_code ولا تدمج ماركات مختلفة أبداً.
 3. استخرج قدرة الواط (W) في detected_wattage إذا كان الصنف جهازاً كهربائياً (سخان، كشاف، فلتر).
 4. فرّق بدقة بين أطعمة القطط والكلاب.
+5. لا تضع قيمة في matched_existing_name إلا إذا كان الصنف مطابقاً بوضوح لصنف في دليل المحل أدناه.
 
 دليل الأصناف المعتمدة حالياً للربط:
 {catalog_context}
@@ -400,15 +458,6 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
                 types.Part.from_text(text=prompt),
                 types.Part.from_bytes(data=img_bytes, mime_type=img_mime or "image/jpeg")
             ]
-            response = gemini_client.models.generate_content(
-    model="gemini-2.5-flash",
-    contents=chat_contents,
-    config=types.GenerateContentConfig(
-        system_instruction=system_prompt,
-        temperature=0.2,
-        tools=[{"google_search": {}}]  # تفعيل البحث الحي في الويب لفهم السوق والعلم
-    )
-)
             resp = gemini_client.models.generate_content(
                 model=model_name,
                 contents=[types.Content(role="user", parts=parts)],
@@ -417,11 +466,13 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
                     temperature=0.0
                 )
             )
-            raw_text = resp.text.strip() if resp.text else ""
+            raw_text = (resp.text or "").strip()
             if raw_text:
                 clean_json = re.sub(r'^```json\s*|\s*```$', '', raw_text, flags=re.MULTILINE).strip()
                 data = json.loads(clean_json)
-                return data, None
+                if isinstance(data, dict):
+                    data.setdefault("items", [])
+                    return data, None
         except Exception as e:
             last_err = str(e)
             print(f"INVOICE_OCR_ERROR ({model_name}):", repr(e), flush=True)
@@ -448,11 +499,27 @@ def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime):
             method="POST"
         )
         with urlopen(req, timeout=18) as resp:
-            return True, resp.read().decode("utf-8")
+            body = resp.read().decode("utf-8", errors="replace").strip()
+        try:
+            refresh_inventory_cache(force=True)
+        except Exception:
+            pass
+        return True, body
     except Exception as e:
+        print("APPS_SCRIPT_FORWARD_ERROR:", repr(e), flush=True)
         return False, str(e)
 
+def _to_float(val, default=0.0):
+    if val is None or val == "":
+        return default
+    try:
+        cleaned = str(val).translate(ARABIC_DIGITS).replace(",", "").strip()
+        return float(cleaned)
+    except (ValueError, TypeError):
+        return default
+
 def format_invoice_summary(inv):
+    inv = inv if isinstance(inv, dict) else {}
     party = inv.get("party") or "مورد عام"
     inv_no = inv.get("invoice_number") or "بدون رقم"
     date = inv.get("date") or "اليوم"
@@ -462,36 +529,42 @@ def format_invoice_summary(inv):
         f"📅 *التاريخ:* {date}\n",
         "📋 *البنود المستخرجة:*"
     ]
-    items = inv.get("items", [])
+    items = inv.get("items") or []
     total_calc = 0.0
     for idx, it in enumerate(items, 1):
+        if not isinstance(it, dict):
+            continue
         name = it.get("name_ar") or it.get("raw_name") or f"بند {idx}"
-        qty = it.get("qty", 1)
-        price = it.get("unit_price", 0.0)
-        tot = it.get("total") or (qty * price)
+        qty = _to_float(it.get("qty"), 1.0)
+        price = _to_float(it.get("unit_price"), 0.0)
+        raw_tot = it.get("total")
+        tot = _to_float(raw_tot, qty * price) if raw_tot not in (None, "") else (qty * price)
         total_calc += tot
         code_str = f" [كود: {it['supplier_code']}]" if it.get("supplier_code") else ""
-        lines.append(f"{idx}. {name}{code_str}\n   الكمية: {qty} | السعر: {price} ج | الإجمالي: {tot:.2f} ج")
+        lines.append(f"{idx}. {name}{code_str}\n   الكمية: {qty:g} | السعر: {price:.2f} ج | الإجمالي: {tot:.2f} ج")
 
     lines.append(f"\n💰 *مجموع البنود المحسوب:* {total_calc:.2f} ج")
-    if inv.get("printed_total"):
-        lines.append(f"📑 *الإجمالي المطبوع:* {inv.get('printed_total')} ج")
+    printed_raw = inv.get("printed_total")
+    if printed_raw not in (None, "", 0, "0"):
+        printed_val = _to_float(printed_raw, 0.0)
+        lines.append(f"📑 *الإجمالي المطبوع:* {printed_val:.2f} ج")
+        if abs(total_calc - printed_val) > 0.5:
+            lines.append("⚠️ *تنبيه:* يوجد فرق بين مجموع البنود المحسوب والإجمالي المطبوع، يُرجى مراجعة الفاتورة.")
+
     lines.append("\n✅ تم ترحيل الفاتورة وتحديث المخزون وأرشفة صورتها في Google Drive.")
     lines.append("💡 *يمكنك تعديل أي صنف في الشيت وسيتعلم النظام التسمية تلقائياً.*")
     return "\n".join(lines)
-
-# ==========================================
-# 6. دوال إرسال واستقبال رسائل واتساب (WhatsApp API)
-# ==========================================
 def send_whatsapp_text(to_number, text):
-    if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID:
+    recipient = str(to_number or "").strip()
+    body = (text or "").strip()
+    if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID or not recipient or not body:
         return
     url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
     payload = json.dumps({
         "messaging_product": "whatsapp",
-        "to": to_number,
+        "to": recipient,
         "type": "text",
-        "text": {"body": text[:4000]}
+        "text": {"body": body[:4000]}
     }).encode("utf-8")
     req = Request(
         url,
@@ -501,19 +574,36 @@ def send_whatsapp_text(to_number, text):
     )
     try:
         with urlopen(req, timeout=10) as resp:
-            pass
+            resp.read()
     except Exception as e:
-        print("WA_SEND_ERROR:", repr(e), flush=True)
+        detail = ""
+        if hasattr(e, "read"):
+            try:
+                detail = e.read().decode("utf-8", errors="replace")
+            except Exception:
+                detail = ""
+        print("WA_SEND_ERROR:", repr(e), detail, flush=True)
 
 def send_whatsapp_image(to_number, image_url, caption=""):
-    if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID or not image_url:
+    recipient = str(to_number or "").strip()
+    img_link = str(image_url or "").strip()
+    if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID or not recipient or not img_link:
         return
+    if not img_link.startswith(("http://", "https://")):
+        print("WA_IMAGE_SEND_ERROR: invalid image_url", img_link, flush=True)
+        return
+
+    image_payload = {"link": img_link}
+    caption_clean = (caption or "").strip()
+    if caption_clean:
+        image_payload["caption"] = caption_clean[:1000]
+
     url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
     payload = json.dumps({
         "messaging_product": "whatsapp",
-        "to": to_number,
+        "to": recipient,
         "type": "image",
-        "image": {"link": image_url, "caption": caption[:1000]}
+        "image": image_payload
     }).encode("utf-8")
     req = Request(
         url,
@@ -523,33 +613,51 @@ def send_whatsapp_image(to_number, image_url, caption=""):
     )
     try:
         with urlopen(req, timeout=10) as resp:
-            pass
+            resp.read()
     except Exception as e:
-        print("WA_IMAGE_SEND_ERROR:", repr(e), flush=True)
+        detail = ""
+        if hasattr(e, "read"):
+            try:
+                detail = e.read().decode("utf-8", errors="replace")
+            except Exception:
+                detail = ""
+        print("WA_IMAGE_SEND_ERROR:", repr(e), detail, flush=True)
 
 def download_whatsapp_image(media_id):
+    mid = str(media_id or "").strip()
+    if not WHATSAPP_TOKEN or not mid:
+        return None, None
     try:
-        meta_url = f"https://graph.facebook.com/v21.0/{media_id}"
+        meta_url = f"https://graph.facebook.com/v21.0/{mid}"
         req = Request(meta_url, headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}"})
-        with urlopen(req, timeout=10) as resp:
+        with urlopen(req, timeout=8) as resp:
             media_info = json.loads(resp.read().decode("utf-8"))
-        img_url = media_info.get("url")
-        mime_type = media_info.get("mime_type", "image/jpeg")
+
+        img_url = (media_info.get("url") or "").strip()
+        if not img_url:
+            print("DOWNLOAD_IMAGE_ERROR: missing url in media_info", media_info, flush=True)
+            return None, None
+
+        raw_mime = media_info.get("mime_type") or "image/jpeg"
+        mime_type = raw_mime.split(";")[0].strip() or "image/jpeg"
+
         img_req = Request(img_url, headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}"})
-        with urlopen(img_req, timeout=15) as img_resp:
+        with urlopen(img_req, timeout=12) as img_resp:
             return img_resp.read(), mime_type
     except Exception as e:
         print("DOWNLOAD_IMAGE_ERROR:", repr(e), flush=True)
         return None, None
 
 def log_question_to_sheet(question_text, has_image=False):
-    if not ORDER_WEBHOOK_URL or not question_text:
+    clean_q = (question_text or "").strip()
+    if not ORDER_WEBHOOK_URL or not clean_q:
         return
+    formatted_q = clean_q if clean_q.startswith("[واتساب]") else f"[واتساب] {clean_q[:450]}"
     try:
         payload = json.dumps({
             "type": "question",
             "category": "استفسار واتساب",
-            "question": f"[واتساب] {question_text[:450]}",
+            "question": formatted_q,
             "has_image": bool(has_image)
         }).encode("utf-8")
         req = Request(
@@ -558,15 +666,14 @@ def log_question_to_sheet(question_text, has_image=False):
             headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
             method="POST"
         )
-        with urlopen(req, timeout=5) as _:
-            pass
-    except Exception:
-        pass
-
+        with urlopen(req, timeout=5) as resp:
+            resp.read()
+    except Exception as e:
+        print("LOG_QUESTION_ERROR:", repr(e), flush=True)
 def run_self_diagnostics():
     """فحص شامل وسريع لحالة المحركات والشيت"""
     report = ["🔍 *تقرير الفحص الذاتي للنظام (100% Free):*"]
-    
+
     # 1. فحص الشيت
     try:
         refresh_inventory_cache(force=True)
@@ -578,14 +685,18 @@ def run_self_diagnostics():
     # 2. فحص Groq
     if groq_client:
         try:
-            m = get_active_groq_models(False)[0]
-            resp = groq_client.chat.completions.create(
-                model=m,
-                messages=[{"role": "user", "content": "ping"}],
-                max_tokens=5,
-                timeout=4.0
-            )
-            report.append(f"✅ *محرك Groq المجاني:* يعمل بنجاح ({m}).")
+            models = get_active_groq_models(False)
+            if not models:
+                report.append("⚠️ *محرك Groq المجاني:* لا توجد نماذج متاحة حالياً.")
+            else:
+                m = models[0]
+                groq_client.chat.completions.create(
+                    model=m,
+                    messages=[{"role": "user", "content": "ping"}],
+                    max_tokens=5,
+                    timeout=4.0
+                )
+                report.append(f"✅ *محرك Groq المجاني:* يعمل بنجاح ({m}).")
         except Exception as e:
             report.append(f"⚠️ *محرك Groq المجاني:* تعثر ({str(e)[:50]}).")
     else:
@@ -594,21 +705,22 @@ def run_self_diagnostics():
     # 3. فحص Gemini
     if gemini_client:
         try:
-            resp = gemini_client.models.generate_content(
-                model="gemini-3.8-flash",
+            gemini_model = TEXT_FALLBACK_MODELS[0] if globals().get("TEXT_FALLBACK_MODELS") else "gemini-3.8-flash"
+            gemini_client.models.generate_content(
+                model=gemini_model,
                 contents="ping",
                 config=types.GenerateContentConfig(max_output_tokens=5)
             )
-            report.append(f"✅ *محرك Gemini المجاني:* يعمل بنجاح (gemini-3.8-flash).")
+            report.append(f"✅ *محرك Gemini المجاني:* يعمل بنجاح ({gemini_model}).")
         except Exception as e:
             report.append(f"⚠️ *محرك Gemini المجاني:* تعثر ({str(e)[:50]}).")
     else:
         report.append("❌ *محرك Gemini:* المفتاح غير مسجل.")
 
-    report.append(f"\n📱 *رقم المدير المعتمد:* {ADMIN_PHONE}")
+    admin_num = globals().get("ADMIN_PHONE") or "غير محدد"
+    report.append(f"\n📱 *رقم المدير المعتمد:* {admin_num}")
     report.append("🚀 النظام مهيأ للعمل المجاني الدائم وتجاوز أي أعطال تلقائياً.")
     return "\n".join(report)
-
 # ==========================================
 # 7. مسار استقبال الـ Webhook (Vercel Serverless)
 # ==========================================
@@ -621,11 +733,13 @@ def catch_all(path):
         token = request.args.get("hub.verify_token")
         challenge = request.args.get("hub.challenge")
         if mode == "subscribe" and token == VERIFY_TOKEN:
-            return challenge, 200
+            return challenge or "", 200
         return "Al-Hamd Souq Alzina WhatsApp Bot is running (100% Free Tier).", 200
 
     # استقبال الرسائل وتوجيهها (POST)
     data = request.get_json(silent=True) or {}
+    clean_admin = "".join(ch for ch in str(globals().get("ADMIN_PHONE") or "") if ch.isdigit())
+
     try:
         for entry in data.get("entry", []):
             for change in entry.get("changes", []):
@@ -636,20 +750,26 @@ def catch_all(path):
                         continue
                     PROCESSED_IDS.add(msg_id)
                     if len(PROCESSED_IDS) > 500:
+                        recent_ids = list(PROCESSED_IDS)[-200:]
                         PROCESSED_IDS.clear()
+                        PROCESSED_IDS.update(recent_ids)
 
-                    sender = msg.get("from", "")
+                    sender = str(msg.get("from", "")).strip()
+                    clean_sender = "".join(ch for ch in sender if ch.isdigit())
                     msg_type = msg.get("type")
-                    is_admin = (sender.endswith(ADMIN_PHONE.lstrip("0+")) or ADMIN_PHONE.endswith(sender.lstrip("0+")))
+                    is_admin = bool(
+                        clean_admin and clean_sender and
+                        (clean_sender == clean_admin or clean_sender.endswith(clean_admin) or clean_admin.endswith(clean_sender))
+                    )
 
                     # 1. معالجة الرسائل النصية
                     if msg_type == "text":
-                        text = msg.get("text", {}).get("body", "").strip()
+                        text = (msg.get("text") or {}).get("body", "").strip()
                         if not text:
                             continue
-                        
+
                         # أمر الفحص السريع
-                        if text in ("/فحص", "فحص", "تقرير الفحص"):
+                        if _norm_ar_text(text) in ("/فحص", "فحص", "تقرير الفحص"):
                             diag_report = run_self_diagnostics()
                             send_whatsapp_text(sender, diag_report)
                             continue
@@ -661,10 +781,10 @@ def catch_all(path):
 
                     # 2. معالجة الصور (فواتير المدير أو تشخيص العميل)
                     elif msg_type == "image":
-                        img_obj = msg.get("image", {})
+                        img_obj = msg.get("image") or {}
                         media_id = img_obj.get("id")
-                        caption = img_obj.get("caption", "").strip()
-                        
+                        caption = (img_obj.get("caption") or "").strip()
+
                         if not media_id:
                             continue
 
@@ -674,14 +794,16 @@ def catch_all(path):
                             continue
 
                         # إذا كان المرسل هو المدير -> فحص الفاتورة وترحيلها
-                        if is_admin and not caption.startswith("تشخيص"):
+                        if is_admin and not _norm_ar_text(caption).startswith("تشخيص"):
                             send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة بدقة عبر محرك الرؤية المجاني...")
                             invoice_json, err = parse_invoice_image(img_bytes, img_mime)
                             if err or not invoice_json:
                                 send_whatsapp_text(sender, f"تعذر قراءة بيانات الفاتورة:\n{err}")
                             else:
-                                forward_invoice_to_apps_script(invoice_json, img_bytes, img_mime)
+                                ok, fwd_res = forward_invoice_to_apps_script(invoice_json, img_bytes, img_mime)
                                 summary = format_invoice_summary(invoice_json)
+                                if not ok:
+                                    summary += f"\n\n⚠️ *ملاحظة:* تمت قراءة الفاتورة، لكن تعذر تأكيد الترحيل التلقائي للشيت ({str(fwd_res)[:120]})."
                                 send_whatsapp_text(sender, summary)
                         else:
                             # تشخيص سمكة أو استفسار عميل مصحوب بصورة
@@ -693,6 +815,3 @@ def catch_all(path):
         print("WEBHOOK_PROCESSING_ERROR:", repr(e), flush=True)
 
     return jsonify({"status": "ok"}), 200
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8080)))
