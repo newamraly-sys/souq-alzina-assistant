@@ -3200,6 +3200,69 @@ with tab_compat:
                 for x in temp
             )
         ):
+            st.write(f"🌡️ **الحرارة المناسبة:** {temp[0]} – {temp[1]} م°")
+
+        if isinstance(min_l, (int, float)) and not isinstance(min_l, bool):
+            st.write(f"🪣 **الحد الأدنى لحجم الحوض:** {min_l} لتر")
+
+        st.write(f"📝 **ملاحظات:** {note}")
+
+    elif len(selected_fish) > 1:
+        temps = []
+        max_min_l = 0
+        warnings = []
+        has_cold = False
+        has_tropical = False
+
+        for name in selected_fish:
+            info = FISH_DB.get(name, {})
+            temp = info.get("temp")
+            min_l = info.get("min_l")
+            coldwater = bool(info.get("coldwater", False))
+            peaceful = bool(info.get("peaceful", True))
+
+            if coldwater:
+                has_cold = True
+            else:
+                has_tropical = True
+
+            if (
+                isinstance(temp, (list, tuple))
+                and len(temp) == 2
+                and all(
+                    isinstance(x, (int, float)) and not isinstance(x, bool)
+                    for x in temp
+                )
+            ):
+                temps.append((name, temp[0], temp[1]))
+
+            if isinstance(min_l, (int, float)) and not isinstance(min_l, bool):
+                max_min_l = max(max_min_l, min_l)
+
+            if not peaceful:
+                warnings.append(f"⚠️ **{name}** شبه عدواني أو إقليمي؛ راقب سلوكه مع بقية الأسماك.")
+
+        if has_cold and has_tropical:
+            warnings.append("🚨 تم الجمع بين أسماك مياه باردة وأسماك استوائية؛ يُنصح بالفصل لاختلاف الحرارة والبيئة.")
+
+        if temps:
+            overlap_low = max(t[1] for t in temps)
+            overlap_high = min(t[2] for t in temps)
+            if overlap_low <= overlap_high:
+                st.success(f"🌡️ **نطاق الحرارة المشترك:** {overlap_low} – {overlap_high} م°")
+            else:
+                warnings.append("⚠️ لا يوجد نطاق حرارة مشترك مريح بين جميع الأنواع المختارة.")
+
+        if max_min_l > 0:
+            st.info(f"🪣 **الحد الأدنى المقترح لحجم الحوض:** {max_min_l} لتر فأكثر")
+
+        for w in warnings:
+            st.warning(w)
+
+        if not warnings:
+            st.success("✅ الأنواع المختارة متوافقة مبدئياً من حيث الحرارة والطباع بشرط توفير مساحة وحجم حوض مناسبين.")
+            )
+        ):
             st.markdown(
                 f"- 🌡️ **نطاق الحرارة المسجل:** "
                 f"{temp[0]}-{temp[1]}°م"
