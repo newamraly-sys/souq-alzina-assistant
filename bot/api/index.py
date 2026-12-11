@@ -93,17 +93,19 @@ def parse_expiry_date(raw_val):
 
 def refresh_inventory_cache(force=False):
     now = time.time()
-    if not force and (now - INVENTORY_CACHE["ts"] < 120) and INVENTORY_CACHE["text"]:
+    if not force and (now - INVENTORY_CACHE["ts"] < 30) and INVENTORY_CACHE["text"]:
         return
     if not SHEET_CSV_URL:
         INVENTORY_CACHE["text"] = "لا توجد قائمة أسعار محدثة حالياً."
         return
 
     try:
-        req = Request(SHEET_CSV_URL, headers={"User-Agent": "Mozilla/5.0"})
+        sep = "&" if "?" in SHEET_CSV_URL else "?"
+        bust_url = f"{SHEET_CSV_URL}{sep}_ts={int(now)}"
+        req = Request(bust_url, headers={"User-Agent": "Mozilla/5.0", "Cache-Control": "no-cache"})
         with urlopen(req, timeout=8) as resp:
             content = resp.read().decode("utf-8-sig")
-        
+
         reader = csv.DictReader(io.StringIO(content))
         today = get_egypt_today()
         lines = []
@@ -114,18 +116,18 @@ def refresh_inventory_cache(force=False):
             product = clean.get("المنتج", "")
             if not product:
                 continue
-            
-            exp = parse_expiry_date(clean.get("تاريخ الانتهاء", "") or clean.get("تاريخ الإنتهاء", ""))
+
+            exp = parse_expiry_date(clean.get("تاريخ الانتهاء") or clean.get("تاريخ الإنتهاء") or "")
             if exp and exp < today:
                 continue
 
-            cat = clean.get("القسم", "عام")
-            price = clean.get("السعر", "تواصل للسعر")
-            status = clean.get("التوفر", "متوفر")
-            notes = clean.get("ملاحظات", "")
-            img_url = clean.get("رابط الصورة", "")
-            specs = clean.get("مواصفات الغلاف", "")
-            aliases = clean.get("أسماء بديلة", "")
+            cat = clean.get("القسم") or "عام"
+            price = clean.get("السعر") or "تواصل للسعر"
+            status = clean.get("التوفر") or "متوفر"
+            notes = clean.get("ملاحظات") or ""
+            img_url = clean.get("رابط الصورة") or ""
+            specs = clean.get("مواصفات الغلاف") or ""
+            aliases = clean.get("أسماء بديلة") or ""
 
             items_list.append({
                 "product": product,
@@ -143,7 +145,7 @@ def refresh_inventory_cache(force=False):
             lines.append(f"- [{cat}] {product} | السعر: {price} ج | الحالة: {status}{note_str}{spec_str}")
 
         INVENTORY_CACHE["items"] = items_list
-        INVENTORY_CACHE["text"] = "\n".join(lines)[:3500] or "لا توجد منتجات مسجلة حالياً."
+        INVENTORY_CACHE["text"] = "\n".join(lines)[:8000] or "لا توجد منتجات مسجلة حالياً."
         INVENTORY_CACHE["raw_csv"] = content
         INVENTORY_CACHE["ts"] = now
     except Exception as e:
