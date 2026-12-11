@@ -2530,7 +2530,6 @@ if prompt:
     current_inventory_text = (
         st.session_state.get("inventory_text")
         or globals().get("inventory_text")
-        or globals().get("INVENTORY_TEXT")
         or ""
     )
     system_prompt = build_system_prompt(
