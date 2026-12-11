@@ -2805,6 +2805,13 @@ with tab_shop:
         live_boost = get_live_order_boost()
         for it in inventory_items:
             it["effective_orders"] = it["orders"] + live_boost.get(it["product"], 0)
+        st.info("لم يتم ربط رابط جدول الأسعار (`SHEET_CSV_URL`) في إعدادات `Secrets` بعد.")
+    elif not inventory_items:
+        st.warning("تعذّر قراءة المنتجات من الجدول. تأكد من صحة رابط `output=csv` وأن الصف الأول يحتوي على العناوين المطلوبة.")
+    else:
+        live_boost = get_live_order_boost()
+        for it in inventory_items:
+            it["effective_orders"] = it["orders"] + live_boost.get(it["product"], 0)
 
         non_offer_cats = list(dict.fromkeys(it["category"] for it in inventory_items if not is_offer_category(it["category"])))
         offer_cats = list(dict.fromkeys(it["category"] for it in inventory_items if is_offer_category(it["category"])))
