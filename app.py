@@ -2797,7 +2797,7 @@ with tab_shop:
                         elif it["id"] in st.session_state.cart:
                             del st.session_state.cart[it["id"]]
 
-    if not sheet_csv_url:
+    if not SHEET_CSV_URL:
         st.info("لم يتم ربط رابط جدول الأسعار (`SHEET_CSV_URL`) في إعدادات `Secrets` بعد.")
     elif not inventory_items:
         st.warning("تعذّر قراءة المنتجات من الجدول. تأكد من صحة رابط `output=csv` وأن الصف الأول يحتوي على العناوين المطلوبة.")
