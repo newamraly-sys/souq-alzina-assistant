@@ -3396,6 +3396,9 @@ with tab_compat:
         )
 
         # === نطاق الحرارة ===
+        if "temp_range" not in locals() and "temp_range" not in globals():
+            temp_range = None
+
         valid_temp_range = (
             isinstance(temp_range, (list, tuple))
             and len(temp_range) == 2
