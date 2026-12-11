@@ -3433,7 +3433,7 @@ with tab_compat:
        for issue in list(dict.fromkeys(issues or [])):
             st.error(f"⛔ {issue}")
 
-        for warning in list(dict.fromkeys(warnings or [])):
+       for warning in list(dict.fromkeys(warnings or [])):
             st.warning(warning)
 
         if not issues and not warnings:
