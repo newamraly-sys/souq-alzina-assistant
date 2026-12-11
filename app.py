@@ -3313,7 +3313,7 @@ with tab_compat:
         else:
             st.warning("نطاق الحرارة غير متوفر أو غير صالح في قاعدة البيانات.")
 
-        if (
+      if (
             isinstance(min_l, (int, float))
             and not isinstance(min_l, bool)
             and min_l > 0
@@ -3327,12 +3327,40 @@ with tab_compat:
         st.markdown(f"📌 **ملاحظات:** {note}")
 
     elif len(selected_fish) >= 2:
-        issues, warnings, temp_range, min_l = check_compatibility(
-            selected_fish
-        )
+        if "check_compatibility" in globals() and callable(globals()["check_compatibility"]):
+            result = check_compatibility(selected_fish)
+            if isinstance(result, (list, tuple)) and len(result) == 4:
+                issues, warnings, temp_range, min_l = result
+            else:
+                issues, warnings, temp_range, min_l = [], [], None, None
+        else:
+            issues, warnings, temp_range, min_l = [], [], None, None
 
         issues = issues or []
         warnings = warnings or []
+
+        for issue in issues:
+            st.error(f"⛔ {issue}")
+
+        for warning in warnings:
+            st.warning(f"⚠️ {warning}")
+
+        if (
+            isinstance(temp_range, (list, tuple))
+            and len(temp_range) == 2
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in temp_range)
+        ):
+            st.info(f"🌡️ **نطاق الحرارة المشترك المقترح:** {temp_range[0]} – {temp_range[1]} م°")
+
+        if (
+            isinstance(min_l, (int, float))
+            and not isinstance(min_l, bool)
+            and min_l > 0
+        ):
+            st.markdown(f"- 📐 **الحد الأدنى المقترح لحجم الحوض:** {min_l} لتر")
+
+        if not issues and not warnings:
+            st.success("✅ الأنواع المختارة متوافقة مبدئياً من حيث الحرارة والطباع بشرط توفير مساحة وحجم حوض مناسبين.")
 
         # === نتيجة التوافق ===
         if issues:
