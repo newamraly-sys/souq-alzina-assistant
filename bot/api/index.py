@@ -345,7 +345,7 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
     kb = select_relevant_knowledge(prompt + (" صورة تشخيص" if img_bytes else ""), max_chars=3500)
     sys_prompt = build_system_prompt(kb)
 
-    # 1. التجربة الأولى: محرك Groq المجاني السريع
+    # 1. التجربة الأولى: محرك Groq السريع
     if groq_client:
         models = get_active_groq_models(bool(img_bytes))
         for m in models:
@@ -354,7 +354,10 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
                     b64 = base64.b64encode(img_bytes).decode("utf-8")
                     user_content = [
                         {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:{img_mime or 'image/jpeg'};base64,{b64}"}}
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{img_mime or 'image/jpeg'};base64,{b64}"}
+                        }
                     ]
                 else:
                     user_content = prompt
@@ -375,10 +378,12 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
                     print(f"GROQ_SUCCESS: {m}", flush=True)
                     return resp.choices[0].message.content.strip()
             except Exception as e:
+                if not img_bytes and WORKING_GROQ_MODEL == m:
+                    WORKING_GROQ_MODEL = None
                 print(f"GROQ_FAIL ({m}):", repr(e), flush=True)
                 continue
 
-    # 2. خط الدفاع الثاني: محرك Gemini المجاني (gemini-3.8-flash المعتمد لحسابك)
+    # 2. خط الدفاع الثاني: محرك Gemini
     if gemini_client:
         candidate_models = VISION_MODELS if img_bytes else TEXT_FALLBACK_MODELS
         for m in candidate_models:
@@ -392,7 +397,8 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
                     contents=[types.Content(role="user", parts=parts)],
                     config=types.GenerateContentConfig(
                         system_instruction=sys_prompt,
-                        temperature=0.3
+                        temperature=0.3,
+                        max_output_tokens=800
                     )
                 )
                 if resp.text:
