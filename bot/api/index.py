@@ -477,7 +477,27 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
                 clean_json = re.sub(r'^```json\s*|\s*```$', '', raw_text, flags=re.MULTILINE).strip()
                 data = json.loads(clean_json)
                 if isinstance(data, dict):
-                    data.setdefault("items", [])
+                    items = data.get("items")
+                    if not isinstance(items, list):
+                        items = []
+                    normalized_items = []
+                    for it in items:
+                        if not isinstance(it, dict):
+                            continue
+                        item_copy = dict(it)
+                        name_val = str(
+                            item_copy.get("name_ar")
+                            or item_copy.get("name")
+                            or item_copy.get("raw_name")
+                            or ""
+                        ).strip()
+                        raw_val = str(item_copy.get("raw_name") or name_val).strip()
+                        if name_val:
+                            item_copy["name_ar"] = name_val
+                            item_copy["raw_name"] = raw_val
+                            item_copy.setdefault("name", name_val)
+                            normalized_items.append(item_copy)
+                    data["items"] = normalized_items
                     return data, None
         except Exception as e:
             last_err = str(e)
