@@ -494,7 +494,7 @@ def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime):
     try:
         payload = json.dumps({
             "type": "invoice",
-            "invoice": invoice_data,
+            "invoice": invoice_data or {},
             "image_base64": base64.b64encode(img_bytes).decode("utf-8") if img_bytes else "",
             "image_mime": img_mime or "image/jpeg"
         }).encode("utf-8")
@@ -504,8 +504,14 @@ def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime):
             headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
             method="POST"
         )
-        with urlopen(req, timeout=18) as resp:
+        with urlopen(req, timeout=22) as resp:
             body = resp.read().decode("utf-8", errors="replace").strip()
+
+        # التحقق من أن الاستجابة لا تبدو كخطأ صريح من Apps Script
+        lower_body = body.lower()
+        if not body or '"ok":false' in lower_body.replace(" ", "") or '"success":false' in lower_body.replace(" ", ""):
+            return False, body or "استجابة فارغة من Apps Script."
+
         try:
             refresh_inventory_cache(force=True)
         except Exception:
