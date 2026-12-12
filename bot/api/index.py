@@ -547,16 +547,22 @@ def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime):
         print("APPS_SCRIPT_FORWARD_ERROR:", repr(e), flush=True)
         return False, str(e)
 
-def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime):
+def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime="image/jpeg"):
     if not ORDER_WEBHOOK_URL:
         return False, "رابط ORDER_WEBHOOK_URL غير مضبوط في متغيرات البيئة."
     try:
+        inv_obj = invoice_data if isinstance(invoice_data, dict) else {}
+        items = inv_obj.get("items") or []
+        if not items:
+            return False, "قائمة الأصناف المستخرجة (items) فارغة."
+
         payload = json.dumps({
-            "type": "invoice",
-            "invoice": invoice_data or {},
+            "type": "purchase_invoice",
+            "invoice": inv_obj,
             "image_base64": base64.b64encode(img_bytes).decode("utf-8") if img_bytes else "",
             "image_mime": img_mime or "image/jpeg"
         }).encode("utf-8")
+
         req = Request(
             ORDER_WEBHOOK_URL,
             data=payload,
@@ -566,15 +572,23 @@ def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime):
         with urlopen(req, timeout=22) as resp:
             body = resp.read().decode("utf-8", errors="replace").strip()
 
-        compact_body = body.lower().replace(" ", "")
-        if (
-            not body
-            or '"ok":false' in compact_body
-            or '"success":false' in compact_body
-            or '"status":"error"' in compact_body
-        ):
-            print("APPS_SCRIPT_BODY_ERROR:", body, flush=True)
-            return False, body or "استجابة غير ناجحة من Apps Script."
+        print("APPS_SCRIPT_FWD_RES:", body, flush=True)
+
+        parsed = None
+        try:
+            parsed = json.loads(body) if body else None
+        except Exception:
+            parsed = None
+
+        if not isinstance(parsed, dict):
+            return False, f"رد غير صالح من Apps Script: {body[:160]}"
+
+        if parsed.get("status") != "success":
+            return False, parsed.get("message") or body[:160]
+
+        rows_added = int(parsed.get("rows_added") or 0)
+        if rows_added <= 0:
+            return False, f"تم الاستلام لكن لم تُضاف صفوف (items_count={parsed.get('items_count')}, rows_added={rows_added})."
 
         try:
             refresh_inventory_cache(force=True)
