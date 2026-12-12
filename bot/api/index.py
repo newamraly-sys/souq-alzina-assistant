@@ -547,8 +547,6 @@ def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime):
         return False, str(e)
 ```[cite: 1]
 
-إذا أرسلت النص أو الـ JSON الناتج عن `parse_invoice_image` (أو دالتي `hasConflictingAttributes` و`getFirstEmptyRowInColumn` في `Code.gs`)، سنحدد فوراً أين يتوقف إدراج الصفوف.
-
 def _to_float(val, default=0.0):
     if val is None or val == "":
         return default
