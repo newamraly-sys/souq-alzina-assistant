@@ -32,8 +32,18 @@ groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 # النماذج المعتمدة للرؤية والنصوص (gemini-3.8-flash يعمل مجاناً ويدعم الصور)
-VISION_MODELS = ["gemini-3.8-flash"]
-TEXT_FALLBACK_MODELS = ["gemini-3.8-flash"]
+VISION_MODELS = [
+    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+]
+
+TEXT_FALLBACK_MODELS = [
+    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+]
 
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 PROCESSED_IDS = set()
