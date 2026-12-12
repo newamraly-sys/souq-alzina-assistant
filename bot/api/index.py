@@ -584,7 +584,6 @@ def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime):
     except Exception as e:
         print("APPS_SCRIPT_FORWARD_ERROR:", repr(e), flush=True)
         return False, str(e)
-```[cite: 1]
 
 def _to_float(val, default=0.0):
     if val is None or val == "":
@@ -835,8 +834,13 @@ def catch_all(path):
                     clean_sender = "".join(ch for ch in sender if ch.isdigit())
                     msg_type = msg.get("type")
                     is_admin = bool(
-                        clean_admin and clean_sender and
-                        (clean_sender == clean_admin or clean_sender.endswith(clean_admin) or clean_admin.endswith(clean_sender))
+                        clean_admin
+                        and clean_sender
+                        and (
+                            clean_sender == clean_admin
+                            or clean_sender.endswith(clean_admin)
+                            or clean_admin.endswith(clean_sender)
+                        )
                     )
 
                     # 1. معالجة الرسائل النصية
@@ -873,42 +877,53 @@ def catch_all(path):
 
                         img_bytes, img_mime = download_whatsapp_image(media_id)
                         if not img_bytes:
-                            send_whatsapp_text(sender, "تعذر تحميل الصورة من خوادم واتساب، يرجى إعادة إرسالها.")
+                            send_whatsapp_text(
+                                sender,
+                                "تعذر تحميل الصورة من خوادم واتساب، يرجى إعادة إرسالها."
+                            )
                             continue
 
+                        # إذا كان المرسل هو المدير (ولم يبدأ التعليق بـ "تشخيص") -> فحص الفاتورة وترحيلها
                         if is_admin and not _norm_ar_text(caption).startswith("تشخيص"):
-    send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة بدقة عبر محرك الرؤية المجاني...")
-    invoice_json, err = parse_invoice_image(img_bytes, img_mime)
-    if err or not invoice_json:
-        send_whatsapp_text(sender, f"تعذر قراءة بيانات الفاتورة:\n{err}")
-    else:
-        print("PARSED_INVOICE_ITEMS_COUNT:", len(invoice_json.get("items") or []), "ITEMS:", invoice_json.get("items"), flush=True)
-        ok, fwd_res = forward_invoice_to_apps_script(invoice_json, img_bytes, img_mime)
-        summary = format_invoice_summary(invoice_json)
-        if not ok:
-            summary += f"\n\n⚠️ *ملاحظة:* تمت قراءة الفاتورة، لكن تعذر تأكيد الترحيل التلقائي للشيت ({str(fwd_res)[:120]})."
-        send_whatsapp_text(sender, summary)
+                            send_whatsapp_text(
+                                sender,
+                                "⏳ جاري فحص الفاتورة بدقة عبر محرك الرؤية المجاني..."
+                            )
+                            invoice_json, err = parse_invoice_image(img_bytes, img_mime)
+                            if err or not invoice_json:
+                                send_whatsapp_text(
+                                    sender,
+                                    f"تعذر قراءة بيانات الفاتورة:\n{err}"
+                                )
+                            else:
+                                print(
+                                    "PARSED_INVOICE_ITEMS_COUNT:",
+                                    len(invoice_json.get("items") or []),
+                                    "ITEMS:",
+                                    invoice_json.get("items"),
+                                    flush=True,
+                                )
+                                ok, fwd_res = forward_invoice_to_apps_script(
+                                    invoice_json, img_bytes, img_mime
+                                )
+                                print("APPS_SCRIPT_FWD_RES:", ok, fwd_res, flush=True)
+                                summary = format_invoice_summary(invoice_json)
+                                if not ok:
+                                    summary += (
+                                        "\n\n⚠️ *ملاحظة:* تمت قراءة الفاتورة، لكن تعذر "
+                                        f"تأكيد الترحيل التلقائي للشيت ({str(fwd_res)[:120]})."
+                                    )
+                                send_whatsapp_text(sender, summary)
+                        else:
+                            # تشخيص سمكة أو استفسار عميل مصحوب بصورة
+                            diag_prompt = (
+                                caption
+                                or "افحص هذه الصورة: ما المشكلة أو نوع السمكة الظاهرة وما النصيحة السريعة؟"
+                            )
+                            reply = generate_ai_reply(diag_prompt, img_bytes, img_mime)
+                            send_whatsapp_text(sender, reply)
+                            log_question_to_sheet(diag_prompt, has_image=True)
 
-                        # إذا كان المرسل هو المدير -> فحص الفاتورة وترحيلها
-                        if is_admin and not _norm_ar_text(caption).startswith("تشخيص"):
-    send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة بدقة عبر محرك الرؤية المجاني...")
-    invoice_json, err = parse_invoice_image(img_bytes, img_mime)
-    if err or not invoice_json:
-        send_whatsapp_text(sender, f"تعذر قراءة بيانات الفاتورة:\n{err}")
-    else:
-        print("PARSED_INVOICE_ITEMS_COUNT:", len(invoice_json.get("items") or []), "ITEMS:", invoice_json.get("items"), flush=True)
-        ok, fwd_res = forward_invoice_to_apps_script(invoice_json, img_bytes, img_mime)
-        print("APPS_SCRIPT_FWD_RES:", ok, fwd_res, flush=True)
-        summary = format_invoice_summary(invoice_json)
-        if not ok:
-            summary += f"\n\n⚠️ *ملاحظة:* تمت قراءة الفاتورة، لكن تعذر تأكيد الترحيل التلقائي للشيت ({str(fwd_res)[:120]})."
-        send_whatsapp_text(sender, summary)
-else:
-    # تشخيص سمكة أو استفسار عميل مصحوب بصورة
-    diag_prompt = caption or "افحص هذه الصورة: ما المشكلة أو نوع السمكة الظاهرة وما النصيحة السريعة؟"
-    reply = generate_ai_reply(diag_prompt, img_bytes, img_mime)
-    send_whatsapp_text(sender, reply)
-    log_question_to_sheet(diag_prompt, has_image=True)
     except Exception as e:
         print("WEBHOOK_PROCESSING_ERROR:", repr(e), flush=True)
 
