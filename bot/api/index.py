@@ -852,22 +852,24 @@ def catch_all(path):
 
                         # إذا كان المرسل هو المدير -> فحص الفاتورة وترحيلها
                         if is_admin and not _norm_ar_text(caption).startswith("تشخيص"):
-                            send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة بدقة عبر محرك الرؤية المجاني...")
-                            invoice_json, err = parse_invoice_image(img_bytes, img_mime)
-                            if err or not invoice_json:
-                                send_whatsapp_text(sender, f"تعذر قراءة بيانات الفاتورة:\n{err}")
-                            else:
-                                ok, fwd_res = forward_invoice_to_apps_script(invoice_json, img_bytes, img_mime)
-                                summary = format_invoice_summary(invoice_json)
-                                if not ok:
-                                    summary += f"\n\n⚠️ *ملاحظة:* تمت قراءة الفاتورة، لكن تعذر تأكيد الترحيل التلقائي للشيت ({str(fwd_res)[:120]})."
-                                send_whatsapp_text(sender, summary)
-                        else:
-                            # تشخيص سمكة أو استفسار عميل مصحوب بصورة
-                            diag_prompt = caption or "افحص هذه الصورة: ما المشكلة أو نوع السمكة الظاهرة وما النصيحة السريعة؟"
-                            reply = generate_ai_reply(diag_prompt, img_bytes, img_mime)
-                            send_whatsapp_text(sender, reply)
-                            log_question_to_sheet(diag_prompt, has_image=True)
+    send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة بدقة عبر محرك الرؤية المجاني...")
+    invoice_json, err = parse_invoice_image(img_bytes, img_mime)
+    if err or not invoice_json:
+        send_whatsapp_text(sender, f"تعذر قراءة بيانات الفاتورة:\n{err}")
+    else:
+        print("PARSED_INVOICE_ITEMS_COUNT:", len(invoice_json.get("items") or []), "ITEMS:", invoice_json.get("items"), flush=True)
+        ok, fwd_res = forward_invoice_to_apps_script(invoice_json, img_bytes, img_mime)
+        print("APPS_SCRIPT_FWD_RES:", ok, fwd_res, flush=True)
+        summary = format_invoice_summary(invoice_json)
+        if not ok:
+            summary += f"\n\n⚠️ *ملاحظة:* تمت قراءة الفاتورة، لكن تعذر تأكيد الترحيل التلقائي للشيت ({str(fwd_res)[:120]})."
+        send_whatsapp_text(sender, summary)
+else:
+    # تشخيص سمكة أو استفسار عميل مصحوب بصورة
+    diag_prompt = caption or "افحص هذه الصورة: ما المشكلة أو نوع السمكة الظاهرة وما النصيحة السريعة؟"
+    reply = generate_ai_reply(diag_prompt, img_bytes, img_mime)
+    send_whatsapp_text(sender, reply)
+    log_question_to_sheet(diag_prompt, has_image=True)
     except Exception as e:
         print("WEBHOOK_PROCESSING_ERROR:", repr(e), flush=True)
 
