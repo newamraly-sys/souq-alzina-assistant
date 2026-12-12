@@ -507,10 +507,15 @@ def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime):
         with urlopen(req, timeout=22) as resp:
             body = resp.read().decode("utf-8", errors="replace").strip()
 
-        # التحقق من أن الاستجابة لا تبدو كخطأ صريح من Apps Script
-        lower_body = body.lower()
-        if not body or '"ok":false' in lower_body.replace(" ", "") or '"success":false' in lower_body.replace(" ", ""):
-            return False, body or "استجابة فارغة من Apps Script."
+        compact_body = body.lower().replace(" ", "")
+        if (
+            not body
+            or '"ok":false' in compact_body
+            or '"success":false' in compact_body
+            or '"status":"error"' in compact_body
+        ):
+            print("APPS_SCRIPT_BODY_ERROR:", body, flush=True)
+            return False, body or "استجابة غير ناجحة من Apps Script."
 
         try:
             refresh_inventory_cache(force=True)
@@ -520,6 +525,9 @@ def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime):
     except Exception as e:
         print("APPS_SCRIPT_FORWARD_ERROR:", repr(e), flush=True)
         return False, str(e)
+```[cite: 1]
+
+إذا أرسلت النص أو الـ JSON الناتج عن `parse_invoice_image` (أو دالتي `hasConflictingAttributes` و`getFirstEmptyRowInColumn` في `Code.gs`)، سنحدد فوراً أين يتوقف إدراج الصفوف.
 
 def _to_float(val, default=0.0):
     if val is None or val == "":
