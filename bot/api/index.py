@@ -416,7 +416,7 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
     # 4. رسالة الطوارئ عند انقطاع الاتصال التام
     return f"أهلاً بك في محل سوق الزينة 🐠\nيسعدنا تواصلك مع إدارة المحل مباشرة لإفادتك فوراً:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}"
 
-def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
+def forward_invoice_to_apps_script(img_bytes, img_mime="image/jpeg"):
     """قراءة وتحليل الفواتير بدقة عبر نماذج الرؤية المعتمدة مع إخراج JSON"""
     if not gemini_client:
         return None, "مفتاح GEMINI_API_KEY غير مضبوط بالسيرفر."
@@ -836,6 +836,19 @@ def catch_all(path):
                         if not img_bytes:
                             send_whatsapp_text(sender, "تعذر تحميل الصورة من خوادم واتساب، يرجى إعادة إرسالها.")
                             continue
+
+                        if is_admin and not _norm_ar_text(caption).startswith("تشخيص"):
+    send_whatsapp_text(sender, "⏳ جاري فحص الفاتورة بدقة عبر محرك الرؤية المجاني...")
+    invoice_json, err = parse_invoice_image(img_bytes, img_mime)
+    if err or not invoice_json:
+        send_whatsapp_text(sender, f"تعذر قراءة بيانات الفاتورة:\n{err}")
+    else:
+        print("PARSED_INVOICE_ITEMS_COUNT:", len(invoice_json.get("items") or []), "ITEMS:", invoice_json.get("items"), flush=True)
+        ok, fwd_res = forward_invoice_to_apps_script(invoice_json, img_bytes, img_mime)
+        summary = format_invoice_summary(invoice_json)
+        if not ok:
+            summary += f"\n\n⚠️ *ملاحظة:* تمت قراءة الفاتورة، لكن تعذر تأكيد الترحيل التلقائي للشيت ({str(fwd_res)[:120]})."
+        send_whatsapp_text(sender, summary)
 
                         # إذا كان المرسل هو المدير -> فحص الفاتورة وترحيلها
                         if is_admin and not _norm_ar_text(caption).startswith("تشخيص"):
