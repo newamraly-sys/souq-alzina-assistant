@@ -416,7 +416,7 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
     # 4. رسالة الطوارئ عند انقطاع الاتصال التام
     return f"أهلاً بك في محل سوق الزينة 🐠\nيسعدنا تواصلك مع إدارة المحل مباشرة لإفادتك فوراً:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}"
 
-def forward_invoice_to_apps_script(img_bytes, img_mime="image/jpeg"):
+def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
     """قراءة وتحليل الفواتير بدقة عبر نماذج الرؤية المعتمدة مع إخراج JSON"""
     if not gemini_client:
         return None, "مفتاح GEMINI_API_KEY غير مضبوط بالسيرفر."
@@ -507,6 +507,45 @@ def forward_invoice_to_apps_script(img_bytes, img_mime="image/jpeg"):
             continue
 
     return None, f"تعذر قراءة الفاتورة بوضوح (السبب التقني: {last_err})"
+
+
+def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime):
+    if not ORDER_WEBHOOK_URL:
+        return False, "رابط ORDER_WEBHOOK_URL غير مضبوط في متغيرات البيئة."
+    try:
+        payload = json.dumps({
+            "type": "invoice",
+            "invoice": invoice_data or {},
+            "image_base64": base64.b64encode(img_bytes).decode("utf-8") if img_bytes else "",
+            "image_mime": img_mime or "image/jpeg"
+        }).encode("utf-8")
+        req = Request(
+            ORDER_WEBHOOK_URL,
+            data=payload,
+            headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
+            method="POST"
+        )
+        with urlopen(req, timeout=22) as resp:
+            body = resp.read().decode("utf-8", errors="replace").strip()
+
+        compact_body = body.lower().replace(" ", "")
+        if (
+            not body
+            or '"ok":false' in compact_body
+            or '"success":false' in compact_body
+            or '"status":"error"' in compact_body
+        ):
+            print("APPS_SCRIPT_BODY_ERROR:", body, flush=True)
+            return False, body or "استجابة غير ناجحة من Apps Script."
+
+        try:
+            refresh_inventory_cache(force=True)
+        except Exception:
+            pass
+        return True, body
+    except Exception as e:
+        print("APPS_SCRIPT_FORWARD_ERROR:", repr(e), flush=True)
+        return False, str(e)
 
 def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime):
     if not ORDER_WEBHOOK_URL:
