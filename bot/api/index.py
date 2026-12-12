@@ -768,8 +768,14 @@ def catch_all(path):
                         if not text:
                             continue
 
-                        # أمر الفحص السريع
+                        # أمر الفحص السريع (للمدير فقط)
                         if _norm_ar_text(text) in ("/فحص", "فحص", "تقرير الفحص"):
+                            if not is_admin:
+                                # تعامل معها كرسالة عادية لغير المدير دون إظهار بيانات الفحص
+                                reply = generate_ai_reply(text)
+                                send_whatsapp_text(sender, reply)
+                                log_question_to_sheet(text, has_image=False)
+                                continue
                             diag_report = run_self_diagnostics()
                             send_whatsapp_text(sender, diag_report)
                             continue
