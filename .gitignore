@@ -1,0 +1,33 @@
+
+# الأسرار والبيئة المحلية
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.streamlit/secrets.toml
+
+# ملفات الاعتماد والمفاتيح
+credentials.json
+token.json
+credentials*.json
+service-account*.json
+
+# بيئات بايثون والملفات المؤقتة
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ملفات النظام والمحررات
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+
+# السجلات والملفات المؤقتة
+*.log
