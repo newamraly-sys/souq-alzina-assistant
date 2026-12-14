@@ -28,7 +28,7 @@ class InvoiceAndSalesEngine:
         return data
 
     # -------------------------------------------------------------------------
-    # 2. تطبيع النصوص العربية وتضييق دائرة البحث بالماركة + السعر + القرائن
+    # 2. تطبيع النصوص العربية وتضييق دائرة البحث بالماركة + السعر + القرائن والأسماء البديلة
     # -------------------------------------------------------------------------
     @staticmethod
     def normalize_arabic(text: Optional[str]) -> str:
@@ -56,7 +56,7 @@ class InvoiceAndSalesEngine:
     ) -> Dict[str, Any]:
         """
         يضيق دائرة البحث بالماركة أولاً، ثم يطابق السعر المحدث في المرجع،
-        ويستعين بالشكل التجاري والعدد التجاري والمواصفات عند الحاجة.
+        ويستعين بالشكل التجاري والعدد التجاري والمواصفات والأسماء البديلة عند الحاجة.
         """
         constants_map = {c["code"].upper(): c for c in constants_list if c.get("code")}
         norm_raw = self.normalize_arabic(raw_name)
@@ -97,10 +97,11 @@ class InvoiceAndSalesEngine:
                 "trade_count": float(chosen.get("trade_count") or 1),
                 "retail_shape": chosen.get("retail_shape", ""),
                 "retail_price": float(chosen.get("retail_price") or 0),
+                "product_image_url": chosen.get("product_image_url", ""),
                 "review_note": "" if narrowed_by_brand else "مطابقة بالسعر (يُفضّل مراجعة الاسم)",
             }
 
-        # الخطوة 3: ترجيح القرائن (السعر + الماركة + المواصفات الأساسية + الشكل التجاري)
+        # الخطوة 3: ترجيح القرائن (السعر + الماركة + المواصفات الأساسية + الشكل التجاري + الأسماء البديلة)
         scoring_pool = price_pool if len(price_pool) > 1 else search_pool
         scored = []
         for ref in scoring_pool:
@@ -113,10 +114,17 @@ class InvoiceAndSalesEngine:
             if invoice_price and invoice_price > 0 and abs(ref_price - float(invoice_price)) <= price_tolerance:
                 score += 45.0
 
+            aliases_val = ref.get("aliases", "")
+            if isinstance(aliases_val, list):
+                aliases_str = " ".join(str(a) for a in aliases_val)
+            else:
+                aliases_str = str(aliases_val or "")
+
             ref_text_tokens = set(
                 self._tokenize(
                     " ".join([
                         str(ref.get("approved_name", "")),
+                        aliases_str,
                         str(ref.get("specs", "")),
                         str(ref.get("trade_shape", "")),
                     ])
@@ -149,6 +157,7 @@ class InvoiceAndSalesEngine:
                 "trade_count": float(best_ref.get("trade_count") or 1),
                 "retail_shape": best_ref.get("retail_shape", ""),
                 "retail_price": float(best_ref.get("retail_price") or 0),
+                "product_image_url": best_ref.get("product_image_url", ""),
                 "review_note": " | ".join(notes),
             }
 
@@ -161,6 +170,7 @@ class InvoiceAndSalesEngine:
             "trade_count": 1.0,
             "retail_shape": "",
             "retail_price": 0.0,
+            "product_image_url": "",
             "review_note": f"⚠️ يحتاج مراجعة: لم يُطابق صنفاً في المرجع ({raw_name} | سعر: {invoice_price})",
         }
 
@@ -226,7 +236,7 @@ class InvoiceAndSalesEngine:
         return result
 
     # -------------------------------------------------------------------------
-    # 4. مسار المبيعات للعميل (فصل صارم: الشكل المتداول والسعر المتداول فقط)
+    # 4. مسار المبيعات للعميل (فصل صارم: الشكل المتداول والسعر المتداول وصورة المنتج فقط)
     # -------------------------------------------------------------------------
     def get_customer_catalog(self) -> List[Dict[str, Any]]:
         resp = requests.get(
@@ -239,7 +249,7 @@ class InvoiceAndSalesEngine:
         if not data.get("ok"):
             raise RuntimeError(f"فشل جلب كتالوج المبيعات: {data.get('error')}")
 
-        # قصر البيانات المعروضة للعميل على الكود، الاسم، القسم، الشكل المتداول، السعر المتداول، والتوفر
+        # قصر البيانات المعروضة للعميل على الكود، الاسم، القسم، الشكل المتداول، السعر المتداول، التوفر، ورابط صورة المنتج
         safe_view = []
         for item in data.get("items", []):
             safe_view.append({
@@ -250,12 +260,13 @@ class InvoiceAndSalesEngine:
                 "retail_price": item.get("retail_price", 0),
                 "specs": item.get("specs", ""),
                 "availability": item.get("availability", ""),
+                "product_image_url": item.get("product_image_url") or item.get("image_url", ""),
             })
         return safe_view
 
     def lookup_item_for_customer(self, query_text: str) -> Optional[Dict[str, Any]]:
         """
-        يبحث للعميل بكود الصنف (مثل CD-001) أو بالاسم، ويعرض الشكل المتداول والسعر المتداول فقط.
+        يبحث للعميل بكود الصنف (مثل CD-001) أو بالاسم، ويعرض الشكل المتداول والسعر المتداول وصورة المنتج فقط.
         """
         q_norm = self.normalize_arabic(query_text).upper()
         catalog = self.get_customer_catalog()
