@@ -4,6 +4,7 @@ import re
 import json
 import time
 import base64
+import hmac
 import threading
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -25,6 +26,7 @@ from shared_core import (  # noqa: E402
     load_reference_docs,
     parse_inventory_csv,
     select_knowledge,
+    verify_meta_signature,
 )
 
 app = Flask(__name__)
@@ -32,7 +34,8 @@ app = Flask(__name__)
 # === المتغيرات البيئية (تُضاف من لوحة Render) ===
 WHATSAPP_TOKEN = os.environ.get("WHATSAPP_TOKEN", "")
 PHONE_NUMBER_ID = os.environ.get("PHONE_NUMBER_ID", "")
-VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "souq_alzina_2026")
+WHATSAPP_APP_SECRET = os.environ.get("WHATSAPP_APP_SECRET", "").strip()
+VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "").strip()
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 SHEET_CSV_URL = os.environ.get("SHEET_CSV_URL", "")
@@ -126,7 +129,11 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
 
     if groq_client:
         try:
-            models = ["meta-llama/llama-4-scout-17b-16e-instruct"] if img_bytes else ["llama-3.3-70b-versatile", "meta-llama/llama-4-scout-17b-16e-instruct"]
+            models = (
+                ["qwen/qwen3.8-27b"]
+                if img_bytes
+                else ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"]
+            )
             for m in models:
                 try:
                     if img_bytes:
@@ -154,7 +161,7 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
             pass
 
     if gemini_client:
-        for m in ("gemini-2.5-flash", "gemini-2.5-flash-lite"):
+        for m in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
             try:
                 parts = [types.Part.from_text(text=prompt)]
                 if img_bytes:
@@ -209,15 +216,27 @@ def home():
 @app.route("/webhook", methods=["GET"])
 def verify_webhook():
     mode = request.args.get("hub.mode")
-    token = request.args.get("hub.verify_token")
+    token = request.args.get("hub.verify_token") or ""
     challenge = request.args.get("hub.challenge")
-    if mode == "subscribe" and token == VERIFY_TOKEN:
-        return challenge, 200
-    return "Forbidden", 403
+    if mode == "subscribe":
+        if VERIFY_TOKEN and hmac.compare_digest(token, VERIFY_TOKEN):
+            return challenge or "", 200
+        return "Forbidden", 403
+    return "Al-Hamd Souq Alzina WhatsApp Bot is running.", 200
 
 @app.route("/webhook", methods=["POST"])
 def receive_webhook():
-    data = request.get_json(silent=True) or {}
+    raw_body = request.get_data()
+    signature = request.headers.get("X-Hub-Signature-256", "")
+    if not verify_meta_signature(raw_body, signature, WHATSAPP_APP_SECRET):
+        print("WEBHOOK_SIGNATURE_REJECTED", flush=True)
+        return jsonify({"error": "invalid signature"}), 403
+    try:
+        data = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except (ValueError, UnicodeDecodeError):
+        return jsonify({"error": "invalid payload"}), 400
+    if not isinstance(data, dict):
+        return jsonify({"error": "invalid payload"}), 400
     try:
         for entry in data.get("entry", []):
             for change in entry.get("changes", []):

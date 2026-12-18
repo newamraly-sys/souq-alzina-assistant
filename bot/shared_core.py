@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import hmac
 import io
 import os
 import re
@@ -49,6 +51,37 @@ except Exception:  # pragma: no cover - fallback عند غياب tzdata
 def get_egypt_today():
     """إرجاع تاريخ اليوم وفق التوقيت المحلي لمصر."""
     return datetime.now(EGYPT_TZ).date()
+
+
+# ==========================================
+# التحقق من توقيع واتساب وتطبيع الأرقام
+# ==========================================
+
+def verify_meta_signature(raw_body, signature_header, app_secret):
+    """التحقق من توقيع Meta Cloud API (X-Hub-Signature-256)."""
+    if not app_secret or not signature_header:
+        return False
+
+    header = str(signature_header).strip()
+    if not header.startswith("sha256="):
+        return False
+
+    expected = "sha256=" + hmac.new(
+        str(app_secret).encode("utf-8"),
+        raw_body or b"",
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(expected, header)
+
+
+def normalize_msisdn(value):
+    """تطبيع رقم الهاتف إلى صيغة دولية بدون + (مثال: 010... -> 2010...)."""
+    digits = "".join(ch for ch in str(value or "") if ch.isdigit())
+    if digits.startswith("00"):
+        digits = digits[2:]
+    if len(digits) == 11 and digits.startswith("0"):
+        digits = "20" + digits[1:]
+    return digits
 
 
 # ==========================================
@@ -482,6 +515,7 @@ def load_reference_docs(search_dirs=None):
         for directory in base_dirs:
             candidate_dirs.append(directory)
             candidate_dirs.append(os.path.join(directory, "references"))
+            candidate_dirs.append(os.path.join(directory, "knowledge"))
     else:
         candidate_dirs = [os.path.abspath(d) for d in search_dirs]
 

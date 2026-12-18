@@ -44,8 +44,21 @@ from shared_core import (  # noqa: E402
     token_forms,
 )
 
-# === عدّل رقم واتساب المحل هنا (بكود الدولة بدون +) ===
-WHATSAPP_NUMBER = DEFAULT_SHOP_WHATSAPP
+def get_setting(name, default=""):
+    """قراءة الإعداد من st.secrets ثم متغيرات البيئة."""
+    try:
+        value = st.secrets.get(name)
+    except Exception:
+        value = None
+    if not value:
+        value = os.environ.get(name, default)
+    return str(value or "").strip()
+
+
+# === إعدادات المحل (تُقرأ من Secrets أو متغيرات البيئة) ===
+WHATSAPP_NUMBER = get_setting("MAIN_SHOP_WHATSAPP") or DEFAULT_SHOP_WHATSAPP
+ORDER_WEBHOOK_URL = get_setting("ORDER_WEBHOOK_URL")
+SHEET_CSV_URL = get_setting("SHEET_CSV_URL")
 WHATSAPP_URL = f"https://wa.me/{WHATSAPP_NUMBER}?text={quote('السلام عليكم ورحمة الله وبركاته، أرغب في الاستفسار من محل سوق الزينة')}"
 
 
@@ -918,24 +931,8 @@ def build_system_prompt(knowledge_text, inventory_text=None):
 """
 
 
-try:
-    groq_api_key = st.secrets.get("GROQ_API_KEY")
-except (FileNotFoundError, KeyError):
-    groq_api_key = None
-
-groq_api_key = (
-    groq_api_key or os.getenv("GROQ_API_KEY") or ""
-).strip() or None
-
-
-try:
-    gemini_api_key = st.secrets.get("GEMINI_API_KEY")
-except (FileNotFoundError, KeyError):
-    gemini_api_key = None
-
-gemini_api_key = (
-    gemini_api_key or os.getenv("GEMINI_API_KEY") or ""
-).strip() or None
+groq_api_key = get_setting("GROQ_API_KEY") or None
+gemini_api_key = get_setting("GEMINI_API_KEY") or None
 
 
 groq_client = Groq(api_key=groq_api_key) if groq_api_key else None
@@ -1141,7 +1138,7 @@ if prompt:
     # === تسجيل السؤال ===
     try:
         log_question_to_sheet(
-            order_webhook_url,
+            ORDER_WEBHOOK_URL,
             prompt,
             has_image=bool(img_bytes),
         )
@@ -1459,11 +1456,6 @@ with tab_shop:
                         elif it["id"] in st.session_state.cart:
                             del st.session_state.cart[it["id"]]
 
-    SHEET_CSV_URL = (
-        st.secrets.get("SHEET_CSV_URL", "")
-        if hasattr(st, "secrets") and "SHEET_CSV_URL" in st.secrets
-        else os.environ.get("SHEET_CSV_URL", "")
-    )
     if "inventory_items" not in locals() and "inventory_items" not in globals():
         inventory_items = load_inventory_from_sheet(SHEET_CSV_URL) if SHEET_CSV_URL else []
 
@@ -1586,7 +1578,7 @@ with tab_shop:
                     )
                 else:
                     if st.button("✅ تجهيز الطلبية للإرسال عبر واتساب", use_container_width=True):
-                        log_order_to_sheet(order_webhook_url, ordered_product_names)
+                        log_order_to_sheet(ORDER_WEBHOOK_URL, ordered_product_names)
                         st.session_state.confirmed_wa_url = wa_url
                         st.session_state.confirmed_signature = cart_signature
                         st.rerun()

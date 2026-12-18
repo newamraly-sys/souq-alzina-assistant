@@ -1,4 +1,7 @@
 {
+  "functions": {
+    "api/index.py": { "includeFiles": "knowledge/**" }
+  },
   "rewrites": [
     { "source": "/(.*)", "destination": "/api/index" }
   ]

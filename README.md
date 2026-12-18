@@ -12,9 +12,10 @@
 | `bot/api/index.py` | **بوت واتساب الكامل** (Flask Serverless): ردود ذكية، تشخيص صور، استقبال فواتير المدير وترحيلها لـ Google Sheets، فحص ذاتي، تسجيل الأسئلة | Vercel Serverless |
 | `whatsapp_bot.py` | نسخة مبسطة من بوت واتساب (ردود نصية وصور) | Render / أي خادم Flask |
 | `bot/shared_core.py` | **المنطق المشترك** بين الواجهات الثلاث (بدون تكرار) | يستورده الجميع |
-| `01_*.txt` … `12_*.txt` | قاعدة المعرفة العلمية والتجارية للمحل | تُحمَّل ديناميكياً |
+| `bot/knowledge/01_*.txt` … `12_*.txt` | قاعدة المعرفة العلمية والتجارية للمحل | تُحمَّل ديناميكياً |
 | `logo.jpg` | شعار المحل | واجهة Streamlit |
 | `.streamlit/config.toml` | إعدادات ثيم Streamlit | واجهة Streamlit |
+| `.env.example` | نموذج متغيرات البيئة المطلوبة | مرجع للإعداد |
 
 ### هيكل المشروع
 
@@ -23,25 +24,27 @@ souq-alzina-assistant/
 ├── app.py                  # تطبيق Streamlit
 ├── whatsapp_bot.py         # بوت واتساب (Render)
 ├── requirements.txt        # اعتماديات التطبيق والبوتات
+├── .env.example            # نموذج متغيرات البيئة
 ├── logo.jpg                # شعار المحل
-├── 01_shop_info.txt        # معلومات المحل
-├── 02_fish_guide.txt       # دليل أسماك الزينة
-├── 03_pets_guide.txt       # دليل القطط والطيور
-├── 04_fish_compatibility_20.txt
-├── 05_fish_diseases_care.txt
-├── 06_pets_vaccines_care.txt
-├── 07_water_chemistry_filtration.txt
-├── 08_planted_aquarium_algae.txt
-├── 09_fish_nutrition_breeding.txt
-├── 10_fish_equipment_emergencies.txt
-├── 11_shrimp_snails_invertebrates.txt
-├── 12_marine_reef_aquarium.txt
 ├── .streamlit/
 │   └── config.toml
 └── bot/
     ├── shared_core.py      # الكود المشترك
     ├── requirements.txt    # اعتماديات Vercel
-    ├── vercel.json         # توجيه كل الطلبات إلى /api/index
+    ├── vercel.json         # توجيه الطلبات إلى /api/index وتضمين knowledge
+    ├── knowledge/          # قاعدة المعرفة (المصدر الوحيد)
+    │   ├── 01_shop_info.txt
+    │   ├── 02_fish_guide.txt
+    │   ├── 03_pets_guide.txt
+    │   ├── 04_fish_compatibility_20.txt
+    │   ├── 05_fish_diseases_care.txt
+    │   ├── 06_pets_vaccines_care.txt
+    │   ├── 07_water_chemistry_filtration.txt
+    │   ├── 08_planted_aquarium_algae.txt
+    │   ├── 09_fish_nutrition_breeding.txt
+    │   ├── 10_fish_equipment_emergencies.txt
+    │   ├── 11_shrimp_snails_invertebrates.txt
+    │   └── 12_marine_reef_aquarium.txt
     └── api/
         └── index.py        # بوت واتساب (Vercel)
 ```
@@ -55,7 +58,8 @@ souq-alzina-assistant/
 - **الأرقام والتواريخ:** `parse_price`، `parse_int`، `format_price`، `parse_expiry_date`، `get_egypt_today`.
 - **تطبيع النص العربي:** `normalize_arabic`، `token_forms`، `matches_keyword`.
 - **تصنيف الاستفسارات:** `classify_question` (الأسعار والعروض، أمراض وعلاج، توافق الأسماك، تأسيس وفلترة، نباتات وطحالب، تغذية وتفريخ، جمبري وقواقع، مياه مالحة، قطط وطيور وسلاحف).
-- **المراجع العلمية:** `load_reference_docs` (تحميل TXT/PDF مع دعم UTF-8 وCP1256) و`select_knowledge` (اختيار المراجع المرتبطة بالسؤال ضمن حد أحرف).
+- **المراجع العلمية:** `load_reference_docs` (تحميل TXT/PDF من `bot/knowledge/` ومجلدات `references/` مع دعم UTF-8 وCP1256) و`select_knowledge` (اختيار المراجع المرتبطة بالسؤال ضمن حد أحرف).
+- **الأمان:** `verify_meta_signature` (التحقق من توقيع `X-Hub-Signature-256` لواتساب) و`normalize_msisdn` (تطبيع أرقام الهاتف لمطابقة المدير).
 - **المخزون:** `parse_inventory_csv` (قراءة Google Sheets CSV، استبعاد منتهي الصلاحية، توحيد حالة التوفر) و`format_inventory_text`.
 
 > ملاحظة: `shared_core.py` يعتمد على مكتبة بايثون القياسية فقط، ويستورد `pypdf` عند الحاجة فقط، لذا يعمل في Streamlit وVercel وRender دون تعديل.
@@ -64,11 +68,11 @@ souq-alzina-assistant/
 
 ## 3. كيف يعمل النظام
 
-1. **قاعدة المعرفة:** تُحمَّل ملفات `01_*.txt` … `12_*.txt` (و`references/` إن وجد) ثم يُختار منها الجزء المرتبط بسؤال العميل ويُحقن في `system_prompt`.
+1. **قاعدة المعرفة:** تُحمَّل ملفات `bot/knowledge/01_*.txt` … `12_*.txt` (و`references/` إن وجد) ثم يُختار منها الجزء المرتبط بسؤال العميل ويُحقن في `system_prompt`.
 2. **المخزون:** يُقرأ رابط Google Sheets بصيغة CSV (مع كسر الكاش)، وتُستبعد الأصناف منتهية الصلاحية، وتُوحَّد حالة التوفر (`متوفر` / `غير متوفر` / `غير محدد`).
-3. **محركات الذكاء الاصطناعي:**
-   - **Groq** أولاً (قائمة نماذج ديناميكية من الـ API).
-   - **Gemini** كاحتياطي (مع دعم الصور).
+3. **محركات الذكاء الاصطناعي:** (أسماء النماذج تم التحقق منها من توثيق المزودين)
+   - **Groq** أولاً: نماذج نصية `llama-3.3-70b-versatile` / `openai/gpt-oss-120b` / `llama-3.1-8b-instant` (مع قائمة ديناميكية من الـ API)، ونموذج الرؤية الوحيد المدعوم حالياً `qwen/qwen3.8-27b`.
+   - **Gemini** كاحتياطي (مع دعم الصور): `gemini-3.8-flash`، `gemini-3.6-flash`، `gemini-3.5-flash-lite` (نموذجا 2.0/2.5 مهجوران/متوقفان).
    - في `bot/api/index.py` يوجد احتياطي ثالث يبحث في الكتالوج ويعرض الأسعار مباشرة عند تعطل المحركات.
 4. **التكاملات:** Google Apps Script Webhook (تسجيل الأسئلة/الطلبات/الفواتير) + WhatsApp Cloud API + روابط `wa.me` لسلة الطلبات.
 
@@ -99,18 +103,24 @@ souq-alzina-assistant/
 | `ORDER_WEBHOOK_URL` | الجميع | رابط Google Apps Script لتسجيل الأسئلة والطلبات والفواتير |
 | `WHATSAPP_TOKEN` | البوتات | توكن WhatsApp Cloud API |
 | `PHONE_NUMBER_ID` | البوتات | معرف رقم واتساب |
-| `VERIFY_TOKEN` | البوتات | توكن تحقق Webhook (يُفضّل تغيير القيمة الافتراضية) |
+| `VERIFY_TOKEN` | البوتات | توكن تحقق Webhook — **إلزامي** (لا توجد قيمة افتراضية في الكود) |
+| `WHATSAPP_APP_SECRET` | البوتات | App Secret من Meta للتحقق من توقيع `X-Hub-Signature-256` — **إلزامي**، وبدونه تُرفض الطلبات بـ 403 |
 | `MAIN_SHOP_WHATSAPP` | الجميع | رقم واتساب المحل بكود الدولة بدون `+` |
-| `ADMIN_PHONE` | `bot/api/index.py` | رقم المدير لاستقبال الفواتير وأمر الفحص الذاتي |
+| `ADMIN_PHONE` | `bot/api/index.py` | رقم المدير لاستقبال الفواتير وأمر الفحص الذاتي (بكود الدولة، ويُطبَّع تلقائياً) — **إلزامي لتفعيل ميزات المدير**، والافتراضي فارغ (معطّل) |
 | `PORT` | `whatsapp_bot.py` | منفذ الخادم (افتراضي 10000) |
 
-- **Streamlit:** تُقرأ المفاتيح من `.streamlit/secrets.toml` أو متغيرات البيئة:
+- **Streamlit:** تُقرأ الإعدادات من `.streamlit/secrets.toml` ثم متغيرات البيئة:
 
 ```toml
 GROQ_API_KEY = "..."
 GEMINI_API_KEY = "..."
 SHEET_CSV_URL = "https://docs.google.com/spreadsheets/d/.../export?format=csv"
+ORDER_WEBHOOK_URL = "https://script.google.com/macros/s/.../exec"
+MAIN_SHOP_WHATSAPP = "201063512728"
 ```
+
+- **Vercel / Render (البوتات):** أضف المتغيرات التالية في لوحة الإعدادات: `WHATSAPP_TOKEN`، `PHONE_NUMBER_ID`، `VERIFY_TOKEN`، `WHATSAPP_APP_SECRET`، `GROQ_API_KEY`، `GEMINI_API_KEY`، `SHEET_CSV_URL`، `ORDER_WEBHOOK_URL`، `ADMIN_PHONE`، `MAIN_SHOP_WHATSAPP`.
+- نموذج كامل للمتغيرات موجود في `.env.example` (لا ترفع ملف `.env` الحقيقي إلى Git).
 
 ---
 
@@ -131,8 +141,7 @@ python whatsapp_bot.py
 ### النشر
 
 - **Streamlit Community Cloud / أي خادم:** ملف الدخول `app.py` مع `requirements.txt` وملفات المراجع.
-- **Vercel (بوت واتساب):** اجعل مجلد الجذر `bot/`؛ `vercel.json` يوجّه كل الطلبات إلى `api/index.py`، و`shared_core.py` موجود داخل `bot/` فيُحزم تلقائياً.
-  - ⚠️ ملفات المراجع `01_*.txt` … `12_*.txt` موجودة في جذر المستودع (خارج `bot/`). إذا كان مجلد جذر Vercel هو `bot/` فلن تُحزم هذه الملفات تلقائياً؛ لضمان عمل قاعدة المعرفة على Vercel انسخ ملفات المراجع إلى مجلد `bot/` أو أضف خطوة نسخ أثناء النشر.
+- **Vercel (بوت واتساب):** اجعل مجلد الجذر `bot/`؛ `vercel.json` يوجّه كل الطلبات إلى `api/index.py` ويضمّن `knowledge/**` في حزمة الدالة عبر `functions.includeFiles`، لذا تُحزَّم قاعدة المعرفة تلقائياً من `bot/knowledge/`.
 - **Render (`whatsapp_bot.py`):** أمر التشغيل `python whatsapp_bot.py` أو `gunicorn whatsapp_bot:app`.
 
 ---
@@ -148,5 +157,6 @@ python whatsapp_bot.py
 ## 7. الأمان
 
 - لا ترفع المفاتيح أو ملفات `secrets.toml` أو `credentials*.json` إلى Git؛ `.gitignore` يغطيها.
-- غيّر `VERIFY_TOKEN` الافتراضي في الإنتاج، واضبط `ADMIN_PHONE` صراحةً.
+- `VERIFY_TOKEN` و`WHATSAPP_APP_SECRET` و`ADMIN_PHONE` بلا قيم افتراضية في الكود: اضبطها صراحةً في بيئة الإنتاج. كل طلب POST إلى Webhook يُتحقق من توقيعه بـ `X-Hub-Signature-256`، ويُرفض بـ 403 عند غياب/خطأ التوقيع.
+- صلاحيات المدير تُمنح فقط عند تطابق تام لرقم الهاتف بعد تطبيعه (`normalize_msisdn`)؛ وإذا كان `ADMIN_PHONE` فارغاً تُعطَّل ميزات المدير بالكامل.
 - البوت لا يشخّص الأمراض نهائياً ولا يوصي بأدوية أو جرعات دون تحقق، ويوجّه الحالات الحرجة للطبيب البيطري أو الإدارة.

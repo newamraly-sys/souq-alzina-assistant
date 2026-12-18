@@ -3,6 +3,7 @@ import sys
 import re
 import json
 import time
+import hmac
 import base64
 from pathlib import Path
 from urllib.request import urlopen, Request
@@ -24,40 +25,45 @@ from shared_core import (  # noqa: E402
     get_egypt_today,
     load_reference_docs,
     normalize_arabic,
+    normalize_msisdn,
     parse_inventory_csv,
     select_knowledge,
+    verify_meta_signature,
 )
 
 app = Flask(__name__)
+
+# نموذج الرؤية الوحيد المدعوم حالياً في Groq (Text + Images)
+GROQ_VISION_MODELS = {"qwen/qwen3.8-27b"}
 
 # ==========================================
 # 1. إعدادات البيئة والمفاتيح (Environment Variables)
 # ==========================================
 WHATSAPP_TOKEN = os.environ.get("WHATSAPP_TOKEN", "")
 PHONE_NUMBER_ID = os.environ.get("PHONE_NUMBER_ID", "")
-VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "souq_alzina_2026")
+WHATSAPP_APP_SECRET = os.environ.get("WHATSAPP_APP_SECRET", "").strip()
+VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "").strip()
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 SHEET_CSV_URL = os.environ.get("SHEET_CSV_URL", "")
 ORDER_WEBHOOK_URL = os.environ.get("ORDER_WEBHOOK_URL", "")
 MAIN_SHOP_WHATSAPP = os.environ.get("MAIN_SHOP_WHATSAPP", DEFAULT_SHOP_WHATSAPP)
-ADMIN_PHONE = os.environ.get("ADMIN_PHONE", DEFAULT_SHOP_WHATSAPP)
+ADMIN_PHONE = normalize_msisdn(os.environ.get("ADMIN_PHONE", ""))
 
 groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-# النماذج المعتمدة للرؤية والنصوص (gemini-3.8-flash يعمل مجاناً ويدعم الصور)
+# النماذج المعتمدة للرؤية والنصوص (تم التحقق منها من توثيق المزودين)
 VISION_MODELS = [
     "gemini-3.8-flash",
-    "gemini-2.5-flash",
-    "gemini-2.0-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
 ]
 
 TEXT_FALLBACK_MODELS = [
     "gemini-3.8-flash",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
 ]
 
 PROCESSED_IDS = set()
@@ -199,18 +205,18 @@ def get_active_groq_models(img_bytes=False):
     if not img_bytes and WORKING_GROQ_MODEL:
         return [WORKING_GROQ_MODEL]
 
-    fallback_text = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
-    fallback_vision = ["meta-llama/llama-4-scout-17b-16e-instruct"]
+    fallback_text = ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "llama-3.1-8b-instant"]
+    fallback_vision = ["qwen/qwen3.8-27b"]
 
     try:
         all_models = [m.id for m in groq_client.models.list().data]
-        skip = ("whisper", "tts", "guard", "embed", "playai", "orpheus")
+        skip = ("whisper", "tts", "guard", "embed", "playai", "orpheus", "moderation")
         chat_models = [m for m in all_models if not any(s in m.lower() for s in skip)]
         if not chat_models:
             return fallback_vision if img_bytes else fallback_text
 
         if img_bytes:
-            vision = [m for m in chat_models if any(k in m.lower() for k in ("vision", "llama-4", "scout", "maverick"))]
+            vision = [m for m in chat_models if m.casefold() in GROQ_VISION_MODELS]
             return vision[:3] if vision else fallback_vision
 
         preferred = [m for m in chat_models if any(k in m.lower() for k in ("llama-3.3-70b", "llama-3.1-8b", "llama", "qwen"))]
@@ -715,15 +721,29 @@ def catch_all(path):
     # تحقق الربط الأولي من Meta (GET)
     if request.method == "GET":
         mode = request.args.get("hub.mode")
-        token = request.args.get("hub.verify_token")
+        token = request.args.get("hub.verify_token") or ""
         challenge = request.args.get("hub.challenge")
-        if mode == "subscribe" and token == VERIFY_TOKEN:
-            return challenge or "", 200
+        if mode == "subscribe":
+            if VERIFY_TOKEN and hmac.compare_digest(token, VERIFY_TOKEN):
+                return challenge or "", 200
+            return "Forbidden", 403
         return "Al-Hamd Souq Alzina WhatsApp Bot is running (100% Free Tier).", 200
 
-    # استقبال الرسائل وتوجيهها (POST)
-    data = request.get_json(silent=True) or {}
-    clean_admin = "".join(ch for ch in str(globals().get("ADMIN_PHONE") or "") if ch.isdigit())
+    # التحقق من توقيع Meta قبل معالجة أي طلب (POST)
+    raw_body = request.get_data()
+    signature = request.headers.get("X-Hub-Signature-256", "")
+    if not verify_meta_signature(raw_body, signature, WHATSAPP_APP_SECRET):
+        print("WEBHOOK_SIGNATURE_REJECTED", flush=True)
+        return jsonify({"error": "invalid signature"}), 403
+
+    try:
+        data = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except (ValueError, UnicodeDecodeError):
+        return jsonify({"error": "invalid payload"}), 400
+    if not isinstance(data, dict):
+        return jsonify({"error": "invalid payload"}), 400
+
+    clean_admin = normalize_msisdn(globals().get("ADMIN_PHONE") or "")
 
     try:
         for entry in data.get("entry", []):
@@ -740,17 +760,8 @@ def catch_all(path):
                         PROCESSED_IDS.update(recent_ids)
 
                     sender = str(msg.get("from", "")).strip()
-                    clean_sender = "".join(ch for ch in sender if ch.isdigit())
                     msg_type = msg.get("type")
-                    is_admin = bool(
-                        clean_admin
-                        and clean_sender
-                        and (
-                            clean_sender == clean_admin
-                            or clean_sender.endswith(clean_admin)
-                            or clean_admin.endswith(clean_sender)
-                        )
-                    )
+                    is_admin = bool(clean_admin) and normalize_msisdn(sender) == clean_admin
 
                     # 1. معالجة الرسائل النصية
                     if msg_type == "text":
