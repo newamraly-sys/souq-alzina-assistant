@@ -16,6 +16,8 @@
 | `logo.jpg` | شعار المحل | واجهة Streamlit |
 | `.streamlit/config.toml` | إعدادات ثيم Streamlit | واجهة Streamlit |
 | `.env.example` | نموذج متغيرات البيئة المطلوبة | مرجع للإعداد |
+| `templates/purchase_invoices_sheet.gs` | **Apps Script Webhook + ورقة «فواتير الشراء»**: يستقبل `purchase_invoice` من البوت ويكتب البنود في Google Sheets مع منع التكرار وأرشفة الصورة، ومتوافق مع `question` و`products` | Google Apps Script |
+| `templates/purchase_invoices_template.xlsx` | قالب Excel لتبويب «فواتير الشراء» (18 عموداً + ورقة تعليمات) | مرجع / استيراد |
 
 ### هيكل المشروع
 
@@ -47,6 +49,12 @@ souq-alzina-assistant/
     │   └── 12_marine_reef_aquarium.txt
     └── api/
         └── index.py        # بوت واتساب (Vercel)
+└── templates/
+    ├── build_inventory_sheet.gs
+    ├── inventory_template.xlsx
+    ├── purchase_invoices_sheet.gs
+    ├── purchase_invoices_template.xlsx
+    └── README.md
 ```
 
 ---
@@ -75,6 +83,7 @@ souq-alzina-assistant/
    - **Gemini** كاحتياطي (مع دعم الصور): `gemini-3.8-flash`، `gemini-3.6-flash`، `gemini-3.5-flash-lite` (نموذجا 2.0/2.5 مهجوران/متوقفان).
    - في `bot/api/index.py` يوجد احتياطي ثالث يبحث في الكتالوج ويعرض الأسعار مباشرة عند تعطل المحركات.
 4. **التكاملات:** Google Apps Script Webhook (تسجيل الأسئلة/الطلبات/الفواتير) + WhatsApp Cloud API + روابط `wa.me` لسلة الطلبات.
+   - تفاصيل ورقة **«فواتير الشراء»** وطريقة دمج/نشر `templates/purchase_invoices_sheet.gs` في `templates/README.md`.
 
 ### أعمدة Google Sheets المتوقعة
 
