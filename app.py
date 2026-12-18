@@ -1,33 +1,52 @@
 import os
+import sys
 import io
 import csv
 import re
+import math
 import json
 import base64
+import logging
 import threading
+import unicodedata
 from datetime import datetime, timezone, timedelta
 from urllib.request import urlopen, Request
 from urllib.parse import quote
+from pathlib import Path
 import streamlit as st
 from pypdf import PdfReader
 from groq import Groq
 from google import genai
 from google.genai import types
 
-# === عدّل رقم واتساب المحل هنا (بكود الدولة بدون +) ===
-WHATSAPP_NUMBER = "201063512728"
-WHATSAPP_URL = f"https://wa.me/{WHATSAPP_NUMBER}?text={quote('السلام عليكم ورحمة الله وبركاته، أرغب في الاستفسار من محل سوق الزينة')}"
-
-
-from pathlib import Path
-import streamlit as st
-
-
 # ==================================================
 # 1. تحديد مجلد التطبيق والعثور على الشعار
 # ==================================================
 
 BASE_DIR = Path(__file__).resolve().parent
+_BOT_DIR = BASE_DIR / "bot"
+if str(_BOT_DIR) not in sys.path:
+    sys.path.insert(0, str(_BOT_DIR))
+
+from shared_core import (  # noqa: E402
+    DEFAULT_SHOP_WHATSAPP,
+    classify_question,
+    format_price,
+    get_egypt_today,
+    load_reference_docs,
+    matches_keyword,
+    normalize_arabic as normalize,
+    parse_expiry_date,
+    parse_int,
+    parse_inventory_csv,
+    parse_price,
+    select_knowledge,
+    token_forms,
+)
+
+# === عدّل رقم واتساب المحل هنا (بكود الدولة بدون +) ===
+WHATSAPP_NUMBER = DEFAULT_SHOP_WHATSAPP
+WHATSAPP_URL = f"https://wa.me/{WHATSAPP_NUMBER}?text={quote('السلام عليكم ورحمة الله وبركاته، أرغب في الاستفسار من محل سوق الزينة')}"
 
 
 def find_logo_path():
@@ -205,406 +224,6 @@ else:
     )
 
 
-# ==================================================
-# 4. دعم الأرقام العربية والفارسية
-# ==================================================
-
-ARABIC_DIGITS = str.maketrans(
-    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
-    "01234567890123456789"
-)
-
-
-from zoneinfo import ZoneInfo
-
-EGYPT_TIMEZONE = ZoneInfo("Africa/Cairo")
-
-
-def get_egypt_today():
-    """
-    إرجاع تاريخ اليوم وفق التوقيت المحلي لمصر،
-    مع مراعاة التوقيت الصيفي والشتوي.
-    """
-    return datetime.now(EGYPT_TIMEZONE).date()
-
-
-import re
-import math
-from decimal import Decimal, InvalidOperation
-
-
-# دعم الأرقام العربية والفارسية
-PRICE_DIGITS = str.maketrans(
-    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
-    "01234567890123456789"
-)
-
-
-def parse_price(raw_val):
-    """
-    تحويل السعر إلى رقم عشري.
-
-    يدعم:
-    - الأرقام الإنجليزية والعربية والفارسية.
-    - الفواصل الإنجليزية والعربية.
-    - العملات الشائعة.
-    - الفاصلة العشرية بنوعيها.
-    
-    يرجع 0.0 عند القيمة الفارغة أو غير الصالحة،
-    للمحافظة على توافق الدالة القديمة.
-    """
-
-    if raw_val is None or isinstance(raw_val, bool):
-        return 0.0
-
-    # التعامل مع الأرقام الجاهزة
-    if isinstance(raw_val, (int, float, Decimal)):
-        try:
-            value = Decimal(str(raw_val))
-
-            if not value.is_finite() or value < 0:
-                return 0.0
-
-            return float(value)
-
-        except (InvalidOperation, ValueError, TypeError):
-            return 0.0
-
-    text = str(raw_val).strip()
-
-    if not text:
-        return 0.0
-
-    # توحيد الأرقام والفواصل
-    text = text.translate(PRICE_DIGITS)
-    text = text.replace("٫", ".")
-    text = text.replace("٬", ",")
-
-    # إزالة وصف السعر في بداية النص
-    text = re.sub(
-        r"^(السعر|price)\s*[:：]?\s*",
-        "",
-        text,
-        flags=re.IGNORECASE
-    )
-
-    # إزالة العملات المعروفة
-    currencies = (
-        "جنيه مصري",
-        "ريال سعودي",
-        "جنيه",
-        "ج.م",
-        "جم",
-        "EGP",
-        "L.E",
-        "LE",
-        "ريال",
-        "ر.س"
-    )
-
-    for currency in currencies:
-        text = re.sub(
-            re.escape(currency),
-            "",
-            text,
-            flags=re.IGNORECASE
-        )
-
-    # إزالة المسافات
-    text = re.sub(r"\s+", "", text)
-
-    # قبول رقم واحد فقط، وعدم استخراج أول رقم
-    # من جملة تحتوي على أسعار متعددة
-    if not re.fullmatch(r"\+?\d[\d.,]*", text):
-        return 0.0
-
-    text = text.lstrip("+")
-
-    # عند وجود فاصلة ونقطة معاً:
-    # نعتبر آخر فاصل هو الفاصل العشري
-    if "," in text and "." in text:
-
-        if text.rfind(",") > text.rfind("."):
-            # مثال: 1.250,50
-            text = text.replace(".", "")
-            text = text.replace(",", ".")
-
-        else:
-            # مثال: 1,250.50
-            text = text.replace(",", "")
-
-    elif "," in text:
-
-        parts = text.split(",")
-
-        if len(parts) == 2:
-
-            if len(parts[1]) == 3:
-                # مثال: 1,250
-                text = "".join(parts)
-
-            elif len(parts[1]) in (1, 2):
-                # مثال: 250,50
-                text = parts[0] + "." + parts[1]
-
-            else:
-                return 0.0
-
-        else:
-
-            # دعم الفواصل المتعددة كفواصل آلاف
-            if (
-                parts[0].isdigit()
-                and all(
-                    part.isdigit() and len(part) == 3
-                    for part in parts[1:]
-                )
-            ):
-                text = "".join(parts)
-
-            else:
-                return 0.0
-
-    elif text.count(".") > 1:
-
-        # دعم الأرقام التي تستخدم النقطة لفصل الآلاف
-        parts = text.split(".")
-
-        if (
-            parts[0].isdigit()
-            and all(
-                part.isdigit() and len(part) == 3
-                for part in parts[1:]
-            )
-        ):
-            text = "".join(parts)
-
-        else:
-            return 0.0
-
-    # التحويل النهائي
-    try:
-
-        value = Decimal(text)
-
-        if not value.is_finite() or value < 0:
-            return 0.0
-
-        return float(value)
-
-    except (InvalidOperation, ValueError, OverflowError):
-        return 0.0
-
-
-
-import re
-from decimal import Decimal, InvalidOperation
-
-
-# توحيد الأرقام العربية والفارسية
-INTEGER_DIGITS = str.maketrans(
-    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
-    "01234567890123456789"
-)
-
-
-def parse_int(raw_val):
-    """
-    تحويل قيمة إلى عدد صحيح غير سالب.
-
-    يدعم:
-    - الأرقام الإنجليزية والعربية والفارسية.
-    - فواصل الآلاف.
-    - الوحدات المكتوبة بعد الرقم.
-    - القيم الرقمية الصحيحة.
-
-    يعيد 0 عند القيمة الفارغة أو غير الصالحة.
-    """
-
-    if raw_val is None or isinstance(raw_val, bool):
-        return 0
-
-    # معالجة القيم الرقمية مباشرة
-    if isinstance(raw_val, (int, float, Decimal)):
-
-        try:
-            value = Decimal(str(raw_val))
-
-            if not value.is_finite() or value < 0:
-                return 0
-
-            # منع حذف الكسور دون قصد
-            if value != value.to_integral_value():
-                return 0
-
-            return int(value)
-
-        except (InvalidOperation, ValueError, TypeError):
-            return 0
-
-    text = str(raw_val).strip()
-
-    if not text:
-        return 0
-
-    # توحيد الأرقام والفواصل
-    text = (
-        text.translate(INTEGER_DIGITS)
-        .replace("٬", ",")
-        .replace("\u066b", ".")
-        .strip()
-    )
-
-    # إزالة مسميات شائعة قبل الرقم
-    text = re.sub(
-        r"^(عدد|العدد|كمية|qty|quantity)\s*[:：]?\s*",
-        "",
-        text,
-        flags=re.IGNORECASE
-    )
-
-    # قبول رقم صحيح أو رقم عشري ينتهي بأصفار فقط
-    # مع السماح بوجود وحدة مكتوبة بعد الرقم
-    pattern = (
-        r"\+?"
-        r"(\d{1,3}(?:,\d{3})+|\d+)"
-        r"(?:\.0+)?"
-        r"(?:\s*[^\d]*)?"
-    )
-
-    match = re.fullmatch(pattern, text)
-
-    if not match:
-        return 0
-
-    try:
-        number_text = match.group(1).replace(",", "")
-        return int(number_text)
-
-    except (ValueError, OverflowError):
-        return 0
-
-
-
-from datetime import datetime, date
-
-
-# توحيد الأرقام العربية والفارسية
-DATE_DIGITS = str.maketrans(
-    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
-    "01234567890123456789"
-)
-
-
-def parse_expiry_date(raw_val):
-    """
-    تحويل تاريخ انتهاء الصلاحية إلى date.
-
-    النتائج:
-    - قيمة فارغة: None
-    - تاريخ صحيح: date
-    - تاريخ غير صحيح: ValueError
-    """
-
-    if raw_val is None:
-        return None
-
-    # التعامل مع كائنات التاريخ مباشرة
-    if isinstance(raw_val, datetime):
-        return raw_val.date()
-
-    if isinstance(raw_val, date):
-        return raw_val
-
-    cleaned = str(raw_val).strip()
-
-    if not cleaned:
-        return None
-
-    # توحيد الأرقام وتنظيف النص
-    cleaned = (
-        cleaned
-        .translate(DATE_DIGITS)
-        .replace("\ufeff", "")
-        .replace("\u200f", "")
-        .strip()
-    )
-
-    # دعم ISO Date وISO Timestamp
-    iso_value = cleaned.replace("Z", "+00:00")
-
-    try:
-        return datetime.fromisoformat(iso_value).date()
-    except ValueError:
-        pass
-
-    # دعم تنسيقات التواريخ المستخدمة في جداول المحل
-    formats = (
-        "%Y-%m-%d",
-        "%Y/%m/%d",
-        "%d/%m/%Y",
-        "%d-%m-%Y",
-        "%d/%m/%Y %H:%M:%S",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y/%m/%d %H:%M:%S",
-    )
-
-    for fmt in formats:
-        try:
-            return datetime.strptime(
-                cleaned, fmt
-            ).date()
-        except ValueError:
-            continue
-
-    # عدم إخفاء التاريخ غير الصحيح
-    raise ValueError(
-        f"Invalid expiry date: {cleaned!r}"
-    )
-
-
-
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-
-
-def format_price(num):
-    """
-    تنسيق السعر:
-    - الأعداد الصحيحة دون كسور.
-    - الأسعار العشرية بمنزلتين.
-    - التقريب المالي إلى منزلتين.
-    - القيم غير الصالحة تظهر كغير محددة.
-    """
-
-    if num is None or isinstance(num, bool):
-        return "غير محدد"
-
-    try:
-        value = Decimal(str(num).strip())
-
-        if not value.is_finite():
-            return "غير محدد"
-
-        # التقريب إلى منزلتين عشريتين
-        rounded = value.quantize(
-            Decimal("0.01"),
-            rounding=ROUND_HALF_UP
-        )
-
-        # حذف الكسور إذا أصبح السعر عددًا صحيحًا
-        if rounded == rounded.to_integral_value():
-            return str(int(rounded))
-
-        return format(rounded, ".2f")
-
-    except (InvalidOperation, ValueError, TypeError):
-        return "غير محدد"
-
-
-import re
-import unicodedata
-
-
 def is_offer_category(cat_name):
     """
     تحديد ما إذا كان القسم خاصاً بالعروض أو الباقات.
@@ -659,297 +278,6 @@ def is_offer_category(cat_name):
             return True
 
     return False
-
-
-import re
-import unicodedata
-
-
-def classify_question(q_text):
-    """
-    تصنيف استفسارات العملاء إلى أقسام محددة.
-
-    يدعم:
-    - توحيد الكتابة العربية.
-    - الأرقام والنصوص المختلطة.
-    - الكلمات المفردة والعبارات.
-    - تجنب مطابقة أجزاء الكلمات غير المقصودة.
-
-    يحافظ على إرجاع تصنيف واحد من نوع str.
-    """
-
-  
-import re
-import unicodedata
-
-
-# توحيد الأرقام العربية والفارسية
-
-
-
-NORMALIZE_DIGITS = str.maketrans({
-    "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4",
-    "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9",
-    "۰": "0", "۱": "1", "۲": "2", "۳": "3", "۴": "4",
-    "۵": "5", "۶": "6", "۷": "7", "۸": "8", "۹": "9",
-})
-
-
-def normalize(text):
-    t = "" if text is None else str(text)
-    digit_map = globals().get("NORMALIZE_DIGITS") or NORMALIZE_DIGITS
-    return t.translate(digit_map).strip()
-    """
-    توحيد النصوص العربية لتحسين البحث والتصنيف.
-
-    يدعم:
-    - إزالة التشكيل والتطويل.
-    - توحيد أشكال الألف والياء.
-    - الأرقام العربية والفارسية.
-    - إزالة علامات الترقيم.
-    - توحيد المسافات.
-    """
-
-    if text is None:
-        return ""
-
-    # توحيد Unicode وتحويل الحروف اللاتينية
-    text = unicodedata.normalize(
-        "NFKC", str(text)
-    ).casefold()
-
-    # توحيد الأرقام
-    text = text.translate(NORMALIZE_DIGITS)
-
-    # إزالة التطويل
-    text = text.replace("ـ", "")
-
-    # حذف علامات التشكيل وعلامات Unicode المركبة
-    text = "".join(
-        char for char in text
-        if unicodedata.category(char) != "Mn"
-    )
-
-    # توحيد الألف
-    text = re.sub(r"[أإآٱ]", "ا", text)
-
-    # توحيد الألف المقصورة
-    text = text.replace("ى", "ي")
-
-    # استبدال علامات الترقيم والشرطة السفلية بمسافات
-    text = re.sub(r"[\W_]+", " ", text)
-
-    # توحيد المسافات
-    return " ".join(text.split())
-
-
-    
-
-def token_forms(token):
-    """
-    إنشاء صور للكلمة العربية للتعامل مع:
-    - أداة التعريف.
-    - بعض حروف العطف والجر.
-    - تجنب حذف الحروف الأصلية من الكلمات.
-    """
-
-    token = normalize(token)
-
-    if not token:
-        return set()
-
-    forms = {token}
-    bases = {token}
-
-    # كلمات تبدأ بحروف تشبه أدوات الربط
-    # لكنها كلمات أصلية لا ينبغي اختصارها.
-    exceptions = {
-        "كالسيوم",
-        "بالون",
-        "بالوعة"
-    }
-
-    # معالجة الواو والفاء الملحقتين
-    for conjunction in ("و", "ف"):
-
-        if token.startswith(conjunction) and len(token) > 3:
-
-            rest = token[1:]
-
-            if rest.startswith(("ال", "بال", "كال", "لل")):
-                forms.add(rest)
-                bases.add(rest)
-
-    # إزالة أدوات التعريف والجر المعروفة
-    for current in bases:
-
-        if current in exceptions:
-            continue
-
-        # بالسمك، كالسمك
-        if current.startswith(("بال", "كال")):
-            if len(current) > 4:
-                forms.add(current[3:])
-
-        # للسمك
-        if current.startswith("لل"):
-            if len(current) > 3:
-                forms.add(current[2:])
-
-        # السمك
-        if current.startswith("ال"):
-            if len(current) > 3:
-                forms.add(current[2:])
-
-    return forms
-
-
-
-    
-def matches_keyword(keyword):
-    """
-    التحقق من وجود كلمة مفتاحية أو عبارة داخل السؤال،
-    مع مراعاة صور الكلمات العربية الناتجة عن token_forms.
-    """
-
-    keyword_tokens = normalize(keyword).split()
-
-    if not keyword_tokens or not query_forms:
-        return False
-
-    # استخراج صور الكلمات المفتاحية أيضاً
-    keyword_forms = [
-        token_forms(token)
-        for token in keyword_tokens
-    ]
-
-    size = len(keyword_forms)
-
-    if size > len(query_forms):
-        return False
-
-    # البحث عن العبارة في مواقع متتابعة
-    for start in range(len(query_forms) - size + 1):
-
-        window = query_forms[start:start + size]
-
-        # يجب أن تتطابق كل كلمة مع موقعها
-        matched = all(
-            bool(query_word_forms & keyword_word_forms)
-            for query_word_forms, keyword_word_forms
-            in zip(window, keyword_forms)
-        )
-
-        if matched:
-            return True
-
-    return False
-
-
-    categories = [
-
-        (
-            "الأسعار والعروض",
-            [
-                "سعر", "أسعار", "بكام", "بكم",
-                "عرض", "عروض", "متوفر", "متوفرة",
-                "توصيل", "شراء", "موجود", "ثمن"
-            ]
-        ),
-
-        (
-            "أمراض وعلاج",
-            [
-                "مرض", "أمراض", "علاج", "نقط",
-                "تعفن", "فطريات", "استسقاء",
-                "مثانة", "مات", "نفوق",
-                "خمول", "تعبان", "تشخيص",
-                "قرح", "جرح", "انتفاخ",
-                "لا تاكل", "لا يأكل",
-                "مش بتاكل", "مش بياكل",
-                "فقدان الشهية"
-            ]
-        ),
-
-        (
-            "توافق الأسماك",
-            [
-                "توافق", "ينفع مع",
-                "يعيش مع", "مع بعض",
-                "في نفس الحوض",
-                "يأكل", "يضرب", "شراسة",
-                "يتعايش", "احط مع"
-            ]
-        ),
-
-        (
-            "تأسيس وفلترة ومياه",
-            [
-                "فلتر", "ميديا", "نيتروجين",
-                "أمونيا", "كلور", "تغيير",
-                "تغيير مياه", "مياه عكرة",
-                "ماء عكر", "سخان", "حوض جديد",
-                "تأسيس", "كهرباء", "انقطاع",
-                "نيتريت", "نترات", "دورة المياه"
-            ]
-        ),
-
-        (
-            "نباتات وطحالب",
-            [
-                "نبات", "مزروع", "طحالب",
-                "طحلب", "إضاءة", "سماد",
-                "تربة", "أخضر", "خضراء",
-                "مياه خضراء"
-            ]
-        ),
-
-        (
-            "تغذية وتفريخ",
-            [
-                "أكل", "طعام", "تغذية",
-                "تفريخ", "تزاوج", "بيض",
-                "ولادة", "حامل", "زريعة",
-                "بتاكل", "بياكل"
-            ]
-        ),
-
-        (
-            "جمبري وقواقع",
-            [
-                "جمبري", "روبيان",
-                "شريمب", "قواقع", "حلزون"
-            ]
-        ),
-
-        (
-            "مياه مالحة",
-            [
-                "مالح", "بحري", "شعاب",
-                "مرجان", "نيمو",
-                "ملوحة", "سكيمر"
-            ]
-        ),
-
-        (
-            "قطط وطيور وسلاحف",
-            [
-                "قط", "قطة", "كلب",
-                "طائر", "طيور",
-                "بادجي", "كوكتيل",
-                "كناري", "سلحفاة",
-                "سلاحف", "تطعيم"
-            ]
-        ),
-    ]
-
-    # الاحتفاظ بأولوية التصنيفات الحالية
-    for category, keywords in categories:
-
-        if any(matches_keyword(word) for word in keywords):
-            return category
-
-    return "استفسار عام"
 
 
 def log_question_to_sheet(webhook_url, question_text, has_image=False):
@@ -1099,19 +427,21 @@ def _bust_csv_cache(url: str) -> str:
     return urlunparse(parsed._replace(query=urlencode(query)))
 
 
+@st.cache_data(
+    ttl=30,
+    max_entries=4,
+    show_spinner=False,
+)
 def load_inventory_from_sheet(csv_url):
     """
     تحميل المنتجات من Google Sheets وتحويلها
     إلى قائمة بيانات منظمة للاستخدام داخل التطبيق.
     """
-
-    # 1. التحقق من رابط المصدر
     if not csv_url:
         logging.warning("Inventory CSV URL is missing")
         return []
 
     try:
-        # 2. تحميل بيانات CSV
         fresh_url = _bust_csv_cache(csv_url)
         req = Request(
             fresh_url,
@@ -1126,188 +456,36 @@ def load_inventory_from_sheet(csv_url):
             content = resp.read().decode("utf-8-sig")
 
         reader = csv.DictReader(io.StringIO(content))
-
-        # 3. التحقق من وجود الأعمدة الأساسية
         headers = {
-            (h or "").strip()
+            re.sub(r"[أإآٱ]", "ا", (h or "").strip())
             for h in (reader.fieldnames or [])
         }
-
         if "المنتج" not in headers:
-            logging.error(
-                "Inventory CSV is missing the product column"
-            )
+            logging.error("Inventory CSV is missing the product column")
             return []
 
-        today = get_egypt_today()
-        items = []
+        items = parse_inventory_csv(
+            content,
+            today=get_egypt_today(),
+            skip_invalid_expiry=True,
+        )
 
-        # 4. معالجة المنتجات
-        for idx, row in enumerate(reader):
-
-            clean_row = {}
-            for k, v in row.items():
-                if k is None:
-                    continue
-                norm_k = re.sub(r"[أإآٱ]", "ا", (k or "").strip())
-                clean_row[norm_k] = (v or "").strip()
-
-            product = clean_row.get("المنتج", "").strip()
-
-            if not product:
-                continue
-
-            # 5. التحقق من تاريخ انتهاء الصلاحية
-            expiry_text = clean_row.get("تاريخ الانتهاء", "")
-            exp_date = None
-
-            if expiry_text:
-
-                try:
-                    exp_date = parse_expiry_date(expiry_text)
-
-                except (ValueError, TypeError):
-                    logging.warning(
-                        "Invalid expiry date for product: %s | Date: %s",
-                        product,
-                        expiry_text
-                    )
-                    continue
-
-                # منع إدراج تاريخ غير صالح
-                if exp_date is None:
-                    logging.warning(
-                        "Unrecognized expiry date: %s | Product: %s",
-                        expiry_text,
-                        product
-                    )
-                    continue
-
-                # استبعاد المنتجات منتهية الصلاحية
-                if exp_date < today:
-                    continue
-
-            # 6. بيانات المنتج الأساسية
-            category = clean_row.get("القسم") or "عام"
-
-            raw_price = clean_row.get("السعر", "")
-            price_num = parse_price(raw_price)
-
-            if raw_price and price_num <= 0:
+        for it in items:
+            if it.get("raw_price") and it.get("price", 0) <= 0:
                 logging.warning(
                     "Invalid or unspecified price for product: %s",
-                    product
+                    it.get("product"),
                 )
-
-            # 7. تحديد حالة التوفر
-            status = clean_row.get("التوفر", "").strip()
-
-            if not status:
-                status = "غير محدد"
-
-            # توحيد نص حالة التوفر
-            normalized_status = unicodedata.normalize(
-                "NFKC",
-                status
-            ).lower()
-
-            normalized_status = re.sub(
-                r"[\u064B-\u065F\u0670\u0640]",
-                "",
-                normalized_status
-            )
-
-            normalized_status = re.sub(
-                r"[أإآٱ]",
-                "ا",
-                normalized_status
-            )
-
-            normalized_status = re.sub(
-                r"\s+",
-                " ",
-                normalized_status
-            ).strip()
-
-            # الحالات التي تعني عدم التوفر
-            unavailable_terms = [
-                "غير متوفر",
-                "غير متاح",
-                "غير موجود",
-                "نفد",
-                "نفذ المخزون",
-                "منتهي",
-                "لا يوجد",
-                "لا تتوفر"
-            ]
-
-            # الحالات التي تؤكد التوفر
-            available_terms = [
-                "متوفر",
-                "متاحة",
-                "متاح",
-                "موجود",
-                "متواجدة"
-            ]
-
-            # الأولوية للحالات السلبية
-            is_unavailable = any(
-                term in normalized_status
-                for term in unavailable_terms
-            )
-
-            is_available = (
-                any(
-                    term in normalized_status
-                    for term in available_terms
-                )
-                and not is_unavailable
-            )
-
-            # 8. بقية البيانات
-            notes = clean_row.get("ملاحظات", "")
-
-            orders_count = parse_int(
-                clean_row.get("عدد الطلبات", "0")
-            )
-
-            # 9. إضافة المنتج
-            items.append({
-                "id": f"item_{idx}",
-                "category": category,
-                "product": product,
-                "raw_price": raw_price,
-                "price": price_num,
-                "status": status,
-                "available": is_available,
-                "notes": notes,
-                "expiry": (
-                    exp_date.strftime("%Y-%m-%d")
-                    if exp_date else ""
-                ),
-                "orders": orders_count,
-            })
 
         logging.info(
             "Inventory loaded successfully: %s products",
-            len(items)
+            len(items),
         )
-
         return items
 
     except Exception:
-        logging.exception(
-            "Failed to load inventory from Google Sheets"
-        )
+        logging.exception("Failed to load inventory from Google Sheets")
         return []
-
-
-
-import math
-
-
-
-import math
 
 
 def build_inventory_text(items, max_chars=8000):
@@ -1468,205 +646,7 @@ from pypdf import PdfReader
 logger = logging.getLogger(__name__)
 
 
-def load_all_references():
-    """
-    تحميل مراجع المعرفة من المجلد الرئيسي ومجلد references.
-
-    يدعم:
-    - ملفات TXT
-    - ملفات PDF
-    - منع استبدال الملفات المتشابهة في الاسم
-    - عزل أخطاء الملفات
-    - تسجيل الملفات التي تعذر تحميلها
-    """
-
-    docs = {}
-
-    ignored_files = {
-        "requirements.txt",
-        "readme.md"
-    }
-
-    search_dirs = [
-        (".", "root"),
-        ("references", "references")
-    ]
-
-    seen_paths = set()
-
-    for folder, folder_label in search_dirs:
-
-        if not os.path.isdir(folder):
-            continue
-
-        try:
-            filenames = sorted(
-                os.listdir(folder),
-                key=str.lower
-            )
-
-        except OSError:
-            logger.exception(
-                "Cannot access reference folder: %s",
-                folder
-            )
-            continue
-
-        for fname in filenames:
-
-            if fname.lower() in ignored_files:
-                continue
-
-            if fname.startswith("."):
-                continue
-
-            fpath = os.path.join(folder, fname)
-
-            if not os.path.isfile(fpath):
-                continue
-
-            # منع تحميل المسار نفسه مرتين
-            real_path = os.path.realpath(fpath)
-
-            if real_path in seen_paths:
-                continue
-
-            seen_paths.add(real_path)
-
-            extension = os.path.splitext(fname)[1].lower()
-
-            if extension not in (".txt", ".pdf"):
-                continue
-
-            try:
-
-                # =================================
-                # تحميل ملفات TXT
-                # =================================
-
-                if extension == ".txt":
-
-                    try:
-                        with open(
-                            fpath,
-                            "r",
-                            encoding="utf-8-sig"
-                        ) as file:
-                            text = file.read().strip()
-
-                    except UnicodeDecodeError:
-
-                        # محاولة قراءة الملفات العربية
-                        # القديمة بترميز Windows Arabic
-                        with open(
-                            fpath,
-                            "r",
-                            encoding="cp1256"
-                        ) as file:
-                            text = file.read().strip()
-
-                        logger.warning(
-                            "TXT loaded using CP1256: %s",
-                            fname
-                        )
-
-                    if not text:
-                        logger.warning(
-                            "Empty TXT reference: %s",
-                            fpath
-                        )
-                        continue
-
-                    content = (
-                        f"=== مرجع: {fname} ===\n{text}"
-                    )
-
-                # =================================
-                # تحميل ملفات PDF
-                # =================================
-
-                elif extension == ".pdf":
-
-                    reader = PdfReader(fpath)
-
-                    if reader.is_encrypted:
-                        logger.warning(
-                            "Encrypted PDF skipped: %s",
-                            fpath
-                        )
-                        continue
-
-                    pages_text = []
-
-                    for page_number, page in enumerate(
-                        reader.pages,
-                        start=1
-                    ):
-
-                        page_text = page.extract_text() or ""
-
-                        if page_text.strip():
-                            pages_text.append(page_text)
-
-                    text = "\n".join(pages_text).strip()
-
-                    if not text:
-                        logger.warning(
-                            "No extractable text in PDF: %s",
-                            fpath
-                        )
-                        continue
-
-                    content = (
-                        f"=== مرجع PDF: {fname} ===\n{text}"
-                    )
-
-                # =================================
-                # حفظ المرجع دون استبدال مرجع آخر
-                # =================================
-
-                key = fname
-
-                if key in docs:
-                    key = os.path.join(
-                        folder_label,
-                        fname
-                    ).replace("\\", "/")
-
-                if key in docs:
-                    logger.error(
-                        "Duplicate reference key: %s",
-                        key
-                    )
-                    continue
-
-                docs[key] = content
-
-                logger.info(
-                    "Reference loaded: %s | %s characters",
-                    key,
-                    len(content)
-                )
-
-            except Exception:
-
-                logger.exception(
-                    "Failed to load reference: %s",
-                    fpath
-                )
-
-                continue
-
-    logger.info(
-        "Reference loading completed. Total: %s",
-        len(docs)
-    )
-
-    return docs
-
-
-
-import logging
+DOCS_DICT = load_reference_docs()
 
 
 @st.cache_data(
@@ -1805,368 +785,7 @@ def get_active_groq_models(_client, vision_only=False):
 
 
 def select_relevant_knowledge(user_query, max_chars=9000):
-    """
-    اختيار المراجع الفنية والتجارية المرتبطة بسؤال العميل.
-
-- البحث بعد توحيد النص العربي.
-- مطابقة الكلمات والعبارات بصورة أدق.
-- إعطاء الأولوية للمراجع المتخصصة.
-- عدم تحميل المكتبة كاملة عند ضعف التطابق.
-- عدم قطع المراجع دون توضيح.
-    """
-    docs_dict = globals().get("docs_dict")
-    if not isinstance(docs_dict, dict):
-        docs_dict = {}
-
-    if not docs_dict:
-        return ""
-
-    # 1. التحقق من حد النص
-    try:
-        max_chars = int(max_chars)
-    except (ValueError, TypeError):
-        max_chars = 9000
-
-    if max_chars <= 0:
-        return ""
-
-    q = normalize(user_query)
-    query_tokens = q.split()
-
-    # 2. إنشاء صور آمنة للكلمات
-    def word_forms(token):
-
-        forms = {token}
-        pending = [token]
-
-        exceptions = {
-            "كالسيوم",
-            "بالون",
-            "بالوعة"
-        }
-
-        while pending:
-
-            current = pending.pop()
-
-            if current in exceptions:
-                continue
-
-            # معالجة الواو والفاء مع أداة التعريف
-            if current.startswith(("و", "ف")) and len(current) > 3:
-
-                rest = current[1:]
-
-                if rest.startswith(("ال", "بال", "كال", "لل")):
-                    if rest not in forms:
-                        forms.add(rest)
-                        pending.append(rest)
-
-            # معالجة الباء والكاف مع أداة التعريف
-            if current.startswith(("بال", "كال")) and len(current) > 4:
-
-                shortened = current[3:]
-
-                if shortened not in forms:
-                    forms.add(shortened)
-                    pending.append(shortened)
-
-            # معالجة حرفي اللام
-            if current.startswith("لل") and len(current) > 3:
-
-                shortened = current[2:]
-
-                if shortened not in forms:
-                    forms.add(shortened)
-                    pending.append(shortened)
-
-            # معالجة أداة التعريف
-            if current.startswith("ال") and len(current) > 3:
-
-                shortened = current[2:]
-
-                if shortened not in forms:
-                    forms.add(shortened)
-                    pending.append(shortened)
-
-        return forms
-
-    query_forms = [
-        word_forms(token)
-        for token in query_tokens
-    ]
-
-    # 3. البحث عن كلمة أو عبارة متطابقة
-    def matches_keyword(keyword):
-
-        keyword_tokens = normalize(keyword).split()
-
-        if not keyword_tokens:
-            return False
-
-        keyword_forms = [
-            word_forms(token)
-            for token in keyword_tokens
-        ]
-
-        size = len(keyword_forms)
-
-        if size > len(query_forms):
-            return False
-
-        for start in range(len(query_forms) - size + 1):
-
-            if all(
-                query_forms[start + index] &
-                keyword_forms[index]
-
-                for index in range(size)
-            ):
-                return True
-
-        return False
-
-    # 4. تصنيفات المراجع
-    routes = [
-
-        (
-            [
-                "قط", "قطة", "قطط", "كلب",
-                "طائر", "طيور", "بادجي",
-                "كوكتيل", "كناري", "روز",
-                "سلحفاة", "سلحفاتي", "سلاحف",
-                "تطعيم", "ديدان", "سام", "أطعمة"
-            ],
-            ["pet", "cat", "bird", "03_", "06_"]
-        ),
-
-        (
-            [
-                "مرض", "أمراض", "علاج", "نقط",
-                "بيضاء", "تعفن", "زعانف",
-                "فطريات", "استسقاء", "مثانة",
-                "تأقلم", "مات", "خمول", "تشخيص"
-            ],
-            ["disease", "05_", "02_"]
-        ),
-
-        (
-            [
-                "فلتر", "فلاتر", "ميديا",
-                "سيراميك", "فحم", "دورة",
-                "نيتروجين", "أمونيا", "نيتريت",
-                "نيترات", "كلور", "حموضة", "ph",
-                "عسر", "تغيير", "كيمياء"
-            ],
-            ["water", "filtration", "07_", "02_"]
-        ),
-
-        (
-            [
-                "نبات", "نباتات", "مزروع",
-                "طحالب", "طحلب", "إضاءة",
-                "انارة", "تربة", "سماد",
-                "تسميد", "co2", "أنوبياس",
-                "جافا", "عكر", "أخضر"
-            ],
-            ["planted", "algae", "08_"]
-        ),
-
-        (
-            [
-                "أكل", "طعام", "تغذية",
-                "إطعام", "صيام", "أرتيميا",
-                "تفريخ", "تزاوج", "بيض",
-                "ولادة", "حامل", "زريعة",
-                "صغار", "ذكر", "أنثى"
-            ],
-            ["nutrition", "breeding", "09_"]
-        ),
-
-        (
-            [
-                "حساب", "سعة", "لتر",
-                "سخان", "واط", "حجر",
-                "ملح", "كهرباء", "انقطاع",
-                "صيف", "حر", "تبريد",
-                "مروحة", "شتاء", "ثلج"
-            ],
-            ["equipment", "emergencies", "10_"]
-        ),
-
-        (
-            [
-                "جمبري", "روبيان", "شريمب",
-                "شرمب", "قواقع", "قوقعة",
-                "حلزون", "نيرايت", "أمانو",
-                "تشيري", "انسلاخ", "نحاس",
-                "لافقاريات"
-            ],
-            ["shrimp", "snails", "11_"]
-        ),
-
-        (
-            [
-                "مالح", "مالحة", "بحري",
-                "بحرية", "شعاب", "مرجان",
-                "مرجانية", "نيمو", "مهرج",
-                "تانج", "ملوحة", "سكيمر",
-                "سامب", "ريف", "reef", "ro"
-            ],
-            ["marine", "reef", "12_"]
-        ),
-
-        (
-            [
-                "سمك", "أسماك", "حوض",
-                "أحواض", "جولدن", "جوبي",
-                "فايتر", "بيتا", "مولي",
-                "بلاتي", "أنجل", "أوسكار",
-                "بليكو", "نيون", "تايجر",
-                "سيكليد", "توافق"
-            ],
-            ["fish", "compat", "02_", "04_"]
-        ),
-    ]
-
-    # 5. تحديد المراجع المتخصصة
-    relevant_keys = []
-    used_keys = set()
-
-    for keywords, file_tags in routes:
-
-        matched = any(
-            matches_keyword(keyword)
-            for keyword in keywords
-        )
-
-        if not matched:
-            continue
-
-        for key in docs_dict:
-
-            key_lower = str(key).lower()
-
-            if key in used_keys:
-                continue
-
-            if any(
-                tag.lower() in key_lower
-                for tag in file_tags
-            ):
-                relevant_keys.append(key)
-                used_keys.add(key)
-
-    # 6. تجميع مراجع المتجر العامة
-    shop_keys = [
-        key
-        for key in docs_dict
-        if (
-            "shop" in str(key).lower()
-            or "01_" in str(key).lower()
-        )
-        and key not in used_keys
-    ]
-
-    # الأولوية للمراجع المتخصصة ثم العامة
-    selected_keys = relevant_keys + shop_keys
-
-    # لا نحمّل جميع المراجع عند عدم وجود تطابق
-    if not selected_keys:
-
-        return (
-            "لم يتم العثور على مرجع مناسب في قاعدة المعرفة. "
-            "لا تخترع معلومات فنية أو تشخيصات غير موثقة."
-        )
-
-    # 7. تجميع النصوص دون تجاوز الحد
-    selected = []
-    used_chars = 0
-    omitted = False
-
-    notice = (
-        "\n\n[تنبيه: لم يتم تضمين جميع المراجع المطابقة "
-        "بسبب الحد المسموح لحجم النص.]"
-    )
-
-    content_limit = max_chars - len(notice)
-
-    for key in selected_keys:
-
-        content = str(docs_dict.get(key) or "").strip()
-
-        if not content:
-            continue
-
-        block = (
-            f"[اسم المرجع: {key}]\n"
-            f"{content}"
-        )
-
-        separator_length = 2 if selected else 0
-
-        available = (
-            content_limit
-            - used_chars
-            - separator_length
-        )
-
-        if available <= 0:
-            omitted = True
-            break
-
-        if len(block) <= available:
-
-            selected.append(block)
-            used_chars += len(block) + separator_length
-
-        else:
-
-            # إذا كان أول مرجع أكبر من الحد،
-            # نأخذ مقتطفاً منتهياً عند أقرب نهاية جملة.
-            if not selected and available > 300:
-
-                marker = "\n[مقتطف جزئي من المرجع]"
-
-                excerpt_limit = available - len(marker)
-
-                excerpt = block[:excerpt_limit]
-
-                boundaries = [
-                    excerpt.rfind("\n\n"),
-                    excerpt.rfind("\n"),
-                    excerpt.rfind("؟"),
-                    excerpt.rfind("۔"),
-                    excerpt.rfind("."),
-                    excerpt.rfind("!"),
-                    excerpt.rfind("؛")
-                ]
-
-                boundary = max(boundaries)
-
-                if boundary >= excerpt_limit * 0.60:
-                    excerpt = excerpt[:boundary + 1]
-
-                selected.append(excerpt.rstrip() + marker)
-
-                omitted = True
-                break
-
-            omitted = True
-            continue
-
-    if not selected:
-        return (
-            "تعذر إدراج مرجع مناسب ضمن الحد المحدد. "
-            "لا تقدم معلومة فنية غير موثقة."
-        )
-
-    combined = "\n\n".join(selected)
-
-    if omitted:
-        combined += notice
-
-    return combined
+    return select_knowledge(DOCS_DICT, user_query, max_chars=max_chars)
 
 
 def build_system_prompt(knowledge_text, inventory_text=None):
@@ -3401,121 +2020,27 @@ with tab_compat:
                 ):
                     min_l = max(min_l or 0, extra_min_l)
 
-        for issue in list(dict.fromkeys(issues or [])):
+        issues = list(dict.fromkeys(issues or []))
+        warnings = list(dict.fromkeys(warnings or []))
+
+        for issue in issues:
             st.error(f"⛔ {issue}")
 
-        for warning in list(dict.fromkeys(warnings or [])):
+        for warning in warnings:
             st.warning(warning)
 
         if not issues and not warnings:
             st.success(
-                "### ✅ لم تُكتشف تعارضات معروفة وفق البيانات المتاحة."
-            )
-            st.caption(
-                "هذه النتيجة لا تعني ضمان التوافق الكامل؛ "
-                "يجب مراعاة السلوك والحجم البالغ ومتطلبات الماء."
-            )
-        else:
-            st.caption(
-                "هذه النتيجة لا تعني ضمان التوافق الكامل؛ "
-                "يجب مراعاة السلوك والحجم البالغ ومتطلبات الماء."
+                "✅ الأنواع المختارة متوافقة مبدئياً من حيث الحرارة والطباع "
+                "بشرط توفير مساحة وحجم حوض مناسبين."
             )
 
-        # === نطاق الحرارة ===
-        valid_temp_range = (
-            isinstance(temp_range, (list, tuple))
-            and len(temp_range) == 2
-            and all(
-                isinstance(x, (int, float)) and not isinstance(x, bool)
-                for x in temp_range
-            )
-            and temp_range[0] <= temp_range[1]
-        )
-
-        if valid_temp_range:
-            st.markdown(
-                f"- **🌡️ نطاق الحرارة المشترك المسجل:** "
-                f"من **{temp_range[0]}** إلى **{temp_range[1]}°م**"
-            )
-        else:
-            st.warning(
-                "لا يمكن تحديد نطاق حرارة مشترك موثوق "
-                "بناءً على البيانات الحالية."
-            )
-
-        if isinstance(min_l, (int, float)) and not isinstance(min_l, bool) and min_l > 0:
-            st.markdown(
-                f"- **📐 الحد الأدنى المقترح لحجم الحوض:** **{min_l} لتر** فأكثر"
-            )
-        else:
-            st.warning("لا تتوفر قيمة صالحة لحجم الحوض في قاعدة البيانات.")
-
-        if (
-            "check_compatibility" in globals()
-            and callable(globals()["check_compatibility"])
-        ):
-            result = check_compatibility(selected_fish)
-            if isinstance(result, (list, tuple)) and len(result) == 4:
-                extra_issues, extra_warnings, extra_temp_range, extra_min_l = result
-                issues.extend(extra_issues or [])
-                warnings.extend(extra_warnings or [])
-
-                if (
-                    isinstance(extra_temp_range, (list, tuple))
-                    and len(extra_temp_range) == 2
-                    and all(
-                        isinstance(x, (int, float)) and not isinstance(x, bool)
-                        for x in extra_temp_range
-                    )
-                ):
-                    st.info(
-                        f"🌡️ **نطاق الحرارة المشترك المقترح:** {extra_temp_range[0]} – {extra_temp_range[1]} م°"
-                    )
-
-                if (
-                    isinstance(extra_min_l, (int, float))
-                    and not isinstance(extra_min_l, bool)
-                    and extra_min_l > 0
-                ):
-                    st.markdown(
-                        f"- 📐 **الحد الأدنى المقترح لحجم الحوض:** {extra_min_l} لتر"
-                    )
-
-        for issue in list(dict.fromkeys(issues or [])):
-            st.error(f"⛔ {issue}")
-
-        for warning in list(dict.fromkeys(warnings or [])):
-            st.warning(warning)
-
-        if not issues and not warnings:
-            st.success(
-                "✅ الأنواع المختارة متوافقة مبدئياً من حيث الحرارة والطباع بشرط توفير مساحة وحجم حوض مناسبين."
-            )
-
-        # === نتيجة التوافق ===
-        if issues:
-            st.error("### ⛔ توجد تعارضات بين الأنواع المختارة")
-            for err in issues:
-                st.markdown(f"- {err}")
-
-        if warnings:
-            st.warning("### ⚠️ تحذيرات وشروط يجب مراعاتها")
-            for warning in warnings:
-                st.markdown(f"- {warning}")
-
-        if not issues and not warnings:
-          st.success(
-            "### ✅ لم تُكتشف تعارضات معروفة وفق البيانات المتاحة."
-        )
         st.caption(
             "هذه النتيجة لا تعني ضمان التوافق الكامل؛ "
             "يجب مراعاة السلوك والحجم البالغ ومتطلبات الماء."
         )
 
         # === نطاق الحرارة ===
-        if "temp_range" not in locals() and "temp_range" not in globals():
-            temp_range = None
-
         valid_temp_range = (
             isinstance(temp_range, (list, tuple))
             and len(temp_range) == 2
@@ -3544,8 +2069,7 @@ with tab_compat:
             and min_l > 0
         ):
             st.markdown(
-                f"- **📐 الحد المبدئي المسجل لحجم الحوض:** "
-                f"**{min_l} لتر فأكثر**"
+                f"- **📐 الحد الأدنى المقترح لحجم الحوض:** **{min_l} لتر** فأكثر"
             )
             st.caption(
                 "هذا الرقم لا يمثل ضمانًا لكفاية الحوض؛ "

@@ -1,18 +1,31 @@
 import os
-import io
-import csv
+import sys
 import re
 import json
 import time
 import base64
 import threading
+from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from urllib.request import urlopen, Request
 from flask import Flask, request, jsonify
-from pypdf import PdfReader
 from groq import Groq
 from google import genai
 from google.genai import types
+
+# === المنطق المشترك مع تطبيق Streamlit وبوت Vercel ===
+_BOT_DIR = Path(__file__).resolve().parent / "bot"
+if str(_BOT_DIR) not in sys.path:
+    sys.path.insert(0, str(_BOT_DIR))
+
+from shared_core import (  # noqa: E402
+    DEFAULT_SHOP_WHATSAPP,
+    classify_question,
+    format_inventory_text,
+    load_reference_docs,
+    parse_inventory_csv,
+    select_knowledge,
+)
 
 app = Flask(__name__)
 
@@ -24,59 +37,15 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 SHEET_CSV_URL = os.environ.get("SHEET_CSV_URL", "")
 ORDER_WEBHOOK_URL = os.environ.get("ORDER_WEBHOOK_URL", "")
-MAIN_SHOP_WHATSAPP = os.environ.get("MAIN_SHOP_WHATSAPP", "201XXXXXXXXX")
+MAIN_SHOP_WHATSAPP = os.environ.get("MAIN_SHOP_WHATSAPP", DEFAULT_SHOP_WHATSAPP)
 
 groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 PROCESSED_IDS = set()
 INVENTORY_CACHE = {"ts": 0, "text": ""}
 
-def load_all_references():
-    docs = {}
-    ignored = {"requirements.txt", "readme.md"}
-    seen = set()
-    for folder in (".", "references"):
-        if not os.path.isdir(folder):
-            continue
-        for fname in sorted(os.listdir(folder)):
-            if fname.lower() in ignored or fname.startswith("."):
-                continue
-            fpath = os.path.join(folder, fname)
-            if not os.path.isfile(fpath) or fpath in seen:
-                continue
-            seen.add(fpath)
-            try:
-                if fname.lower().endswith(".txt"):
-                    with open(fpath, "r", encoding="utf-8") as f:
-                        txt = f.read().strip()
-                    if txt:
-                        docs[fname] = f"=== مرجع: {fname} ===\n{txt}"
-                elif fname.lower().endswith(".pdf"):
-                    reader = PdfReader(fpath)
-                    txt = "\n".join(p.extract_text() or "" for p in reader.pages).strip()
-                    if txt:
-                        docs[fname] = f"=== مرجع PDF: {fname} ===\n{txt}"
-            except Exception:
-                continue
-    return docs
-
-DOCS_DICT = load_all_references()
-
-def get_egypt_today():
-    return datetime.now(timezone(timedelta(hours=2))).date()
-
-def parse_expiry_date(raw_val):
-    if not raw_val:
-        return None
-    cleaned = str(raw_val).translate(ARABIC_DIGITS).strip()
-    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%d-%m-%Y"):
-        try:
-            return datetime.strptime(cleaned, fmt).date()
-        except ValueError:
-            continue
-    return None
+DOCS_DICT = load_reference_docs()
 
 def get_inventory_text():
     now = time.time()
@@ -88,45 +57,13 @@ def get_inventory_text():
         req = Request(SHEET_CSV_URL, headers={"User-Agent": "Mozilla/5.0"})
         with urlopen(req, timeout=10) as resp:
             content = resp.read().decode("utf-8-sig")
-        reader = csv.DictReader(io.StringIO(content))
-        today = get_egypt_today()
-        lines = []
-        for row in reader:
-            clean = {(k or "").strip(): (v or "").strip() for k, v in row.items()}
-            product = clean.get("المنتج", "")
-            if not product:
-                continue
-            exp = parse_expiry_date(clean.get("تاريخ الانتهاء", ""))
-            if exp and exp < today:
-                continue
-            cat = clean.get("القسم", "عام")
-            price = clean.get("السعر", "تواصل للسعر")
-            status = clean.get("التوفر", "متوفر")
-            notes = clean.get("ملاحظات", "")
-            note_str = f" ({notes})" if notes else ""
-            lines.append(f"- [{cat}] {product} | السعر: {price} | الحالة: {status}{note_str}")
-        text = "\n".join(lines)[:3500] or "لا توجد منتجات مسجلة حالياً."
+        items = parse_inventory_csv(content)
+        text = format_inventory_text(items, max_chars=3500)
         INVENTORY_CACHE["ts"] = now
         INVENTORY_CACHE["text"] = text
         return text
     except Exception:
         return INVENTORY_CACHE["text"] or "تعذّر قراءة قائمة الأسعار مؤقتاً."
-
-def classify_question(q_text):
-    q = q_text.lower()
-    categories = [
-        ("الأسعار والعروض", ["سعر", "أسعار", "بكام", "بكم", "عرض", "عروض", "متوفر", "توصيل", "شراء", "موجود"]),
-        ("أمراض وعلاج", ["مرض", "أمراض", "علاج", "نقط", "تعفن", "فطريات", "استسقاء", "مثانة", "مات", "خمول", "صورة", "تشخيص"]),
-        ("توافق الأسماك", ["توافق", "ينفع", "مع بعض", "في نفس الحوض", "يأكل", "يضرب", "شراسة"]),
-        ("تأسيس وفلترة ومياه", ["فلتر", "ميديا", "نيتروجين", "أمونيا", "كلور", "تغيير", "سخان", "حوض جديد", "تأسيس", "كهرباء"]),
-        ("نباتات وطحالب", ["نبات", "مزروع", "طحالب", "طحلب", "إضاءة", "سماد", "تربة", "عكر", "أخضر"]),
-        ("تغذية وتفريخ", ["أكل", "طعام", "تغذية", "تفريخ", "تزاوج", "بيض", "ولادة", "حامل", "زريعة"]),
-        ("قطط وطيور وسلاحف", ["قط", "قطة", "كلب", "طائر", "طيور", "بادجي", "كوكتيل", "كناري", "سلحفاة", "سلاحف"]),
-    ]
-    for cat_name, keywords in categories:
-        if any(w in q for w in keywords):
-            return cat_name
-    return "استفسار عام"
 
 def log_question_to_sheet(question_text, has_image=False):
     if not ORDER_WEBHOOK_URL or not question_text:
@@ -150,34 +87,7 @@ def log_question_to_sheet(question_text, has_image=False):
         pass
 
 def select_relevant_knowledge(user_query, max_chars=8000):
-    q = user_query.lower()
-    selected, used = [], set()
-    for k, v in DOCS_DICT.items():
-        if "shop" in k.lower() or "01_" in k.lower():
-            selected.append(v)
-            used.add(k)
-    routes = [
-        (["قط", "قطة", "كلب", "طائر", "طيور", "سلحفاة", "سلاحف"], ["pet", "cat", "bird", "03_", "06_"]),
-        (["مرض", "علاج", "نقط", "تعفن", "فطريات", "مات", "صورة", "تشخيص"], ["disease", "05_", "02_"]),
-        (["فلتر", "ميديا", "نيتروجين", "أمونيا", "كلور", "تغيير"], ["water", "filtration", "07_", "02_"]),
-        (["نبات", "مزروع", "طحالب", "إضاءة", "سماد"], ["planted", "algae", "08_"]),
-        (["أكل", "طعام", "تغذية", "تفريخ", "بيض", "ولادة"], ["nutrition", "breeding", "09_"]),
-        (["حساب", "لتر", "سخان", "واط", "كهرباء", "انقطاع"], ["equipment", "emergencies", "10_"]),
-        (["جمبري", "روبيان", "قواقع", "حلزون"], ["shrimp", "snails", "11_"]),
-        (["مالح", "بحري", "شعاب", "مرجان", "نيمو"], ["marine", "reef", "12_"]),
-        (["سمك", "أسماك", "جولدن", "جوبي", "فايتر", "توافق"], ["fish", "compat", "02_", "04_"]),
-    ]
-    for keywords, tags in routes:
-        if any(w in q for w in keywords):
-            for k, v in DOCS_DICT.items():
-                if k not in used and any(t in k.lower() for t in tags):
-                    selected.append(v)
-                    used.add(k)
-    if len(selected) <= 1:
-        for k, v in DOCS_DICT.items():
-            if k not in used:
-                selected.append(v)
-    return "\n\n".join(selected)[:max_chars]
+    return select_knowledge(DOCS_DICT, user_query, max_chars=max_chars)
 
 def build_system_prompt(knowledge_text):
     inv = get_inventory_text()

@@ -1,17 +1,32 @@
 import os
-import io
-import csv
+import sys
 import re
 import json
 import time
 import base64
-from datetime import datetime, timezone, timedelta
+from pathlib import Path
 from urllib.request import urlopen, Request
 from flask import Flask, request, jsonify
-from pypdf import PdfReader
 from groq import Groq
 from google import genai
 from google.genai import types
+
+# === المنطق المشترك مع تطبيق Streamlit وبوت Render ===
+_BOT_DIR = Path(__file__).resolve().parent.parent
+if str(_BOT_DIR) not in sys.path:
+    sys.path.insert(0, str(_BOT_DIR))
+
+from shared_core import (  # noqa: E402
+    ARABIC_DIGITS,
+    DEFAULT_SHOP_WHATSAPP,
+    format_inventory_text,
+    format_price,
+    get_egypt_today,
+    load_reference_docs,
+    normalize_arabic,
+    parse_inventory_csv,
+    select_knowledge,
+)
 
 app = Flask(__name__)
 
@@ -25,8 +40,8 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 SHEET_CSV_URL = os.environ.get("SHEET_CSV_URL", "")
 ORDER_WEBHOOK_URL = os.environ.get("ORDER_WEBHOOK_URL", "")
-MAIN_SHOP_WHATSAPP = os.environ.get("MAIN_SHOP_WHATSAPP", "201063512728")
-ADMIN_PHONE = os.environ.get("ADMIN_PHONE", "201063512728")
+MAIN_SHOP_WHATSAPP = os.environ.get("MAIN_SHOP_WHATSAPP", DEFAULT_SHOP_WHATSAPP)
+ADMIN_PHONE = os.environ.get("ADMIN_PHONE", DEFAULT_SHOP_WHATSAPP)
 
 groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
@@ -45,7 +60,6 @@ TEXT_FALLBACK_MODELS = [
     "gemini-2.0-flash",
 ]
 
-ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 PROCESSED_IDS = set()
 INVENTORY_CACHE = {"ts": 0, "text": "", "items": [], "raw_csv": ""}
 WORKING_GROQ_MODEL = None
@@ -53,53 +67,24 @@ WORKING_GROQ_MODEL = None
 # ==========================================
 # 2. تحميل المراجع العلمية المحلية (References)
 # ==========================================
-def load_all_references():
-    docs = {}
-    ignored = {"requirements.txt", "readme.md"}
-    seen = set()
-    for folder in (".", "references"):
-        if not os.path.isdir(folder):
-            continue
-        for fname in sorted(os.listdir(folder)):
-            if fname.lower() in ignored or fname.startswith("."):
-                continue
-            fpath = os.path.join(folder, fname)
-            if not os.path.isfile(fpath) or fpath in seen:
-                continue
-            seen.add(fpath)
-            try:
-                if fname.lower().endswith(".txt"):
-                    with open(fpath, "r", encoding="utf-8") as f:
-                        txt = f.read().strip()
-                    if txt:
-                        docs[fname] = f"=== مرجع: {fname} ===\n{txt}"
-                elif fname.lower().endswith(".pdf"):
-                    reader = PdfReader(fpath)
-                    txt = "\n".join(p.extract_text() or "" for p in reader.pages).strip()
-                    if txt:
-                        docs[fname] = f"=== مرجع PDF: {fname} ===\n{txt}"
-            except Exception:
-                continue
-    return docs
+DOCS_DICT = load_reference_docs()
 
-DOCS_DICT = load_all_references()
+# اسم مختصر مستخدم في دوال المطابقة
+_norm_ar_text = normalize_arabic
+
 
 # ==========================================
 # 3. إدارة المخزون والمطابقة الذكية مع Google Sheets
 # ==========================================
-def get_egypt_today():
-    return datetime.now(timezone(timedelta(hours=2))).date()
+def _display_price(item):
+    raw = str(item.get("raw_price") or "").strip()
+    if raw:
+        return raw
+    numeric = item.get("price") or 0
+    if numeric:
+        return format_price(numeric)
+    return "تواصل للسعر"
 
-def parse_expiry_date(raw_val):
-    if not raw_val:
-        return None
-    cleaned = str(raw_val).translate(ARABIC_DIGITS).strip()
-    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%d-%m-%Y"):
-        try:
-            return datetime.strptime(cleaned, fmt).date()
-        except ValueError:
-            continue
-    return None
 
 def refresh_inventory_cache(force=False):
     now = time.time()
@@ -116,50 +101,14 @@ def refresh_inventory_cache(force=False):
         with urlopen(req, timeout=8) as resp:
             content = resp.read().decode("utf-8-sig")
 
-        reader = csv.DictReader(io.StringIO(content))
-        today = get_egypt_today()
-        lines = []
-        items_list = []
-
-        for row in reader:
-            clean = {(k or "").strip(): (v or "").strip() for k, v in row.items()}
-            product = clean.get("المنتج", "")
-            if not product:
-                continue
-
-            exp = parse_expiry_date(clean.get("تاريخ الانتهاء") or clean.get("تاريخ الإنتهاء") or "")
-            if exp and exp < today:
-                continue
-
-            cat = clean.get("القسم") or "عام"
-            price = clean.get("السعر") or "تواصل للسعر"
-            status = clean.get("التوفر") or "متوفر"
-            notes = clean.get("ملاحظات") or ""
-            img_url = clean.get("رابط الصورة") or ""
-            specs = clean.get("مواصفات الغلاف") or ""
-            aliases = clean.get("أسماء بديلة") or ""
-
-            items_list.append({
-                "product": product,
-                "category": cat,
-                "price": price,
-                "status": status,
-                "notes": notes,
-                "image": img_url,
-                "specs": specs,
-                "aliases": aliases
-            })
-
-            note_str = f" ({notes})" if notes else ""
-            spec_str = f" [مواصفات: {specs[:80]}]" if specs else ""
-            lines.append(f"- [{cat}] {product} | السعر: {price} ج | الحالة: {status}{note_str}{spec_str}")
-
+        items_list = parse_inventory_csv(content, today=get_egypt_today())
         INVENTORY_CACHE["items"] = items_list
-        INVENTORY_CACHE["text"] = "\n".join(lines)[:8000] or "لا توجد منتجات مسجلة حالياً."
+        INVENTORY_CACHE["text"] = format_inventory_text(items_list, max_chars=8000)
         INVENTORY_CACHE["raw_csv"] = content
         INVENTORY_CACHE["ts"] = now
     except Exception as e:
         print("INVENTORY_FETCH_ERROR:", repr(e), flush=True)
+
 
 def get_compact_catalog_for_prompt():
     refresh_inventory_cache()
@@ -171,18 +120,11 @@ def get_compact_catalog_for_prompt():
     for it in items[:150]:
         product = it.get("product", "")
         cat = it.get("category", "عام")
-        price = it.get("price", "تواصل للسعر")
-        status = it.get("status", "متوفر")
+        price = _display_price(it)
+        status = it.get("status") or "غير محدد"
         aliases = f" | بدائل: {it['aliases']}" if it.get("aliases") else ""
         entries.append(f"• {product} [{cat}] — السعر: {price} ج — الحالة: {status}{aliases}")
     return "\n".join(entries)
-
-def _norm_ar_text(s: str) -> str:
-    s = (s or "").translate(ARABIC_DIGITS).lower().strip()
-    s = re.sub(r"[إأآا]", "ا", s)
-    s = s.replace("ة", "ه").replace("ى", "ي")
-    s = re.sub(r"[^\w\s]", " ", s)
-    return re.sub(r"\s+", " ", s).strip()
 
 def search_catalog_fallback(prompt):
     """خط دفاع مجاني: الرد المباشر بأسعار وتوفر الأصناف عند تعطل الذكاء الاصطناعي"""
@@ -221,7 +163,7 @@ def search_catalog_fallback(prompt):
             score += 1
 
         if score > 0:
-            is_avail = "غير" not in (it.get("status") or "")
+            is_avail = bool(it.get("available"))
             scored.append((1 if is_avail else 0, score, it))
 
     if not scored:
@@ -232,8 +174,8 @@ def search_catalog_fallback(prompt):
 
     reply_lines = ["أهلاً بك في محل «سوق الزينة» 🐠\nإليك أحدث بيانات الأصناف المطابقة من القائمة:"]
     for m in top_matches:
-        status_val = m.get("status") or "متوفر"
-        price_val = m.get("price") or "تواصل للسعر"
+        status_val = m.get("status") or "غير محدد"
+        price_val = _display_price(m)
         reply_lines.append(f"▫️ *{m['product']}* ({m.get('category', 'عام')})\n   السعر: *{price_val} ج* | الحالة: *{status_val}*")
         if m.get("specs"):
             reply_lines.append(f"   ℹ️ المواصفات: {m['specs'][:120]}")
@@ -279,41 +221,7 @@ def get_active_groq_models(img_bytes=False):
         return fallback_vision if img_bytes else fallback_text
 
 def select_relevant_knowledge(user_query, max_chars=3000):
-    q = _norm_ar_text(user_query)
-    selected, used = [], set()
-
-    for k, v in DOCS_DICT.items():
-        kl = k.lower()
-        if "shop" in kl or "01_" in kl:
-            selected.append(v)
-            used.add(k)
-
-    routes = [
-        (["قط", "قطه", "كلب", "طائر", "طيور", "سلحفاه", "سلاحف"], ["pet", "cat", "bird", "03_", "06_"]),
-        (["مرض", "علاج", "نقط", "تعفن", "فطريات", "مات", "صوره", "تشخيص"], ["disease", "05_", "02_"]),
-        (["فلتر", "ميديا", "نيتروجين", "امونيا", "كلور", "تغيير"], ["water", "filtration", "07_", "02_"]),
-        (["نبات", "مزروع", "طحالب", "اضاءه", "سماد"], ["planted", "algae", "08_"]),
-        (["اكل", "طعام", "تغذيه", "تفريخ", "بيض", "ولاده"], ["nutrition", "breeding", "09_"]),
-        (["حساب", "لتر", "سخان", "واط", "كهرباء", "انقطاع"], ["equipment", "emergencies", "10_"]),
-        (["سمك", "اسماك", "جولدن", "جوبي", "فايتر", "توافق"], ["fish", "compat", "02_", "04_"]),
-    ]
-
-    for keywords, tags in routes:
-        if any(w in q for w in keywords):
-            for k, v in DOCS_DICT.items():
-                if k not in used and any(t in k.lower() for t in tags):
-                    selected.append(v)
-                    used.add(k)
-
-    if len(selected) <= 1:
-        for k, v in DOCS_DICT.items():
-            if k not in used and any(t in k.lower() for t in ("02_", "07_", "10_")):
-                selected.append(v)
-                used.add(k)
-                if len(selected) >= 3:
-                    break
-
-    return "\n\n".join(selected)[:max_chars]
+    return select_knowledge(DOCS_DICT, user_query, max_chars=max_chars)
 
 def build_system_prompt(knowledge_text):
     refresh_inventory_cache()
@@ -338,6 +246,14 @@ def build_system_prompt(knowledge_text):
 - القطط: لا نبيع القطط، ولكن تتوفر قطط للتبني لمن يرغب في رعايتها مع إمكانية الاستفسار عن المتاح حالياً، وتتوفر كافة مستلزماتها بأفضل جودة وسعر.
 - الكلاب: لا نبيع الكلاب حالياً، ولكن تتوفر كافة مستلزماتها بأفضل جودة وسعر.
 أنت المساعد الذكي لمحل «سوق الزينة». مرجعيتك المطلقة الأولى هي جدول بيانات الشيت وقاموس المحل الموضحين أدناه.
+
+قواعد «البيع بالأفكار» والمنفعة والتوجيه:
+- شخّص وضع العميل أولاً (مبتدئ، أو مطوّر/صاحب وضع قائم، أو صاحب استفسار/مشكلة) دون إثقاله بالأسئلة.
+- طمئن المبتدئ ببساطة البداية، وأشعره أنك معه في أي وقت لأي استفسار أو متابعة حتى تنجح تجربته بإذن الله، مع توجيهه للإدارة في الأمور التجارية/الطلبات أو للطبيب البيطري/المختص في الحالات الحرجة.
+- حدّد الأساسيات الكافية للمرحلة الأولى، وطمئنه أن الاكتفاء بها كافٍ تماماً الآن؛ وهذا لا يعني الصدّ عن الزيادة أو التطوير، بل وضّح له الخيارات الطوعية وفوائدها بأمانة إذا رغب في زيادة الكفاءة أو الراحة أو الشكل الآن أو لاحقاً والقرار له.
+- افترض «الصفر المعرفي» واشرح الخطوات والتنبيهات البسيطة بلغة لطيفة وغير منفرة، وقدّم المنفعة الصادقة دون ضغط بيعي.
+- القطط: لا نبيع القطط، ولكن تتوفر قطط للتبني لمن يرغب في رعايتها مع إمكانية الاستفسار عن المتاح حالياً، وتتوفر كافة مستلزماتها بأفضل جودة وسعر.
+- الكلاب: لا نبيع الكلاب حالياً، ولكن تتوفر كافة مستلزماتها بأفضل جودة وسعر.
 
 قواعد فهم مصطلحات السوق (المعتمدة بالشيت):
 1. كلمة «دراي» أو «دراي فود»: تعني طعام قطط أو كلاب مجفف فقط، ولا تعني رمل أو تواليت.
@@ -525,44 +441,6 @@ def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
 
     return None, f"تعذر قراءة الفاتورة بوضوح (السبب التقني: {last_err})"
 
-
-def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime):
-    if not ORDER_WEBHOOK_URL:
-        return False, "رابط ORDER_WEBHOOK_URL غير مضبوط في متغيرات البيئة."
-    try:
-        payload = json.dumps({
-            "type": "invoice",
-            "invoice": invoice_data or {},
-            "image_base64": base64.b64encode(img_bytes).decode("utf-8") if img_bytes else "",
-            "image_mime": img_mime or "image/jpeg"
-        }).encode("utf-8")
-        req = Request(
-            ORDER_WEBHOOK_URL,
-            data=payload,
-            headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
-            method="POST"
-        )
-        with urlopen(req, timeout=22) as resp:
-            body = resp.read().decode("utf-8", errors="replace").strip()
-
-        compact_body = body.lower().replace(" ", "")
-        if (
-            not body
-            or '"ok":false' in compact_body
-            or '"success":false' in compact_body
-            or '"status":"error"' in compact_body
-        ):
-            print("APPS_SCRIPT_BODY_ERROR:", body, flush=True)
-            return False, body or "استجابة غير ناجحة من Apps Script."
-
-        try:
-            refresh_inventory_cache(force=True)
-        except Exception:
-            pass
-        return True, body
-    except Exception as e:
-        print("APPS_SCRIPT_FORWARD_ERROR:", repr(e), flush=True)
-        return False, str(e)
 
 def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime="image/jpeg"):
     if not ORDER_WEBHOOK_URL:
