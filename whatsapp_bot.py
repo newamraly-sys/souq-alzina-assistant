@@ -40,7 +40,7 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 SHEET_CSV_URL = os.environ.get("SHEET_CSV_URL", "")
 ORDER_WEBHOOK_URL = os.environ.get("ORDER_WEBHOOK_URL", "")
-MAIN_SHOP_WHATSAPP = os.environ.get("MAIN_SHOP_WHATSAPP", DEFAULT_SHOP_WHATSAPP)
+MAIN_SHOP_WHATSAPP = os.environ.get("MAIN_SHOP_WHATSAPP") or DEFAULT_SHOP_WHATSAPP
 
 groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
