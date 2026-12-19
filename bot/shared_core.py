@@ -829,11 +829,18 @@ def is_food_category(category):
 
 
 def is_live_fish_category(category):
-    """هل هذا القسم يعني أسماك زينة حية (مثل: أسماك زينة، أسماك زينه...)"""
+    """هل هذا القسم يعني أسماك زينة حية (مثل: أسماك زينة، أسماك وكائنات حية)؟"""
     c = normalize_arabic(str(category or "")).strip()
     if not c or is_food_category(category):
         return False
-    return "اسماك" in c
+    # مستلزمات ومعدات الأسماك تحتوي على كلمة «أسماك» لكنها ليست أسماكاً حية.
+    non_live_terms = (
+        "لوازم", "معدات", "ادوات", "مستلزمات", "اكسسوارات",
+        "نظافه", "عنايه", "علاج", "رمل", "نبات",
+    )
+    if any(term in c for term in non_live_terms):
+        return False
+    return "اسماك" in c or "كائنات حيه" in c
 
 
 def is_live_fish_item(item):
@@ -850,12 +857,27 @@ def collect_live_fish(items):
     return [it for it in (items or []) if is_live_fish_item(it)]
 
 
+def is_food_item(item):
+    """هل السجل صنف طعام (سواء كان قسمه «طعام» أو قديماً مثل «قطط»)؟"""
+    if not isinstance(item, dict):
+        return False
+    if is_food_category(item.get("category", "")):
+        return True
+    text = " ".join(
+        str(item.get(key) or "")
+        for key in ("product", "aliases", "notes")
+    )
+    return bool(_food_text_terms(text))
+
+
 def collect_food_items(items):
-    """استخراج أطعمة الأسماك المتوفرة من قائمة المخزون."""
+    """استخراج أصناف الطعام المتوفرة من قائمة المخزون."""
     return [
         it
         for it in (items or [])
-        if it.get("available") and is_food_category(it.get("category", ""))
+        if isinstance(it, dict)
+        and it.get("available")
+        and is_food_item(it)
     ]
 
 
@@ -927,7 +949,7 @@ LIVE_FISH_NON_SALE_TERMS = tuple(
         "زريعه", "تكاثر", "حجم", "سعه", "لتر", "تنظيف", "تغيير",
         "صيانه", "سماد", "تربه", "سيكلر", "لمبه", "لمبات", "كهرباء",
         # أغذية ومعلبات ومنتجات غير حية
-        "طعام", "اكل", "غذاء", "علف", "تغذيه", "دراي", "كنز", "معلبات",
+        "طعام", "اطعمة", "اكل", "غذاء", "علف", "تغذيه", "دراي", "كنز", "معلبات", "food",
         "ارتيميا", "زيت", "مجمد", "مشوي", "مقلي", "فيليه",
         # حيوانات أخرى
         "قط", "قطط", "قطه", "كلب", "كلاب", "طيور", "طير", "بادجي",
@@ -1115,6 +1137,264 @@ def build_live_fish_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
     return "\n".join(lines)
 
 
+# ==========================================
+# حارس أسئلة الطعام (حصر النتائج في نوع الحيوان)
+# ==========================================
+
+_FOOD_QUERY_TERM_FORMS = frozenset(
+    normalize_arabic(term)
+    for term in (
+        "طعام", "اطعمة", "غذاء", "علف", "اكل", "دراي", "دراى", "food",
+        "كنز", "معلبات", "معلبه", "وجبه", "وجبات",
+    )
+)
+
+_FOOD_AVAILABILITY_TERMS = tuple(
+    normalize_arabic(term)
+    for term in (
+        "عندكم", "عندك", "فيه", "بكام", "بكم", "سعر", "اسعار",
+        "متوفر", "متاحة", "متاح", "موجود", "عايز", "عايزه",
+        "اريد", "اشتري", "للبيع", "تبيع", "انواع", "قائمه", "قائمة",
+        "نوع", "اصناف", "منتجات",
+    )
+)
+
+_FOOD_CARE_PHRASES = tuple(
+    normalize_arabic(term)
+    for term in (
+        "مش بياكل", "مش بتاكل", "مش ياكل", "مش تاكل",
+        "لا ياكل", "لا تاكل", "ما ياكل", "ما بتاكل", "ما تاكل",
+        "رفض الاكل", "رفض الطعام", "امتنع عن الاكل",
+        "اعراض", "مريض", "مريضه", "مرض", "علاج", "اسهال", "امساك",
+        "قيء", "ترجيع", "تسمم", "حساسيه", "جرعه", "جرعات",
+        "مفيد", "يفيد", "فوائد", "مكونات", "سعرات", "ينفع",
+        "مسموح", "ممنوع", "وصفه", "طريقه", "كيف", "ازاي",
+        "لماذا", "ليه", "افضل",
+    )
+)
+
+ANIMAL_TYPE_TERMS = {
+    "fish": (
+        "سمك", "سمكه", "سمكي", "سمكتي", "اسماك", "fish", "fishes",
+    ),
+    "cat": (
+        "قط", "قطه", "قطط", "قططي", "قطتي", "بسه", "بسي", "بستي",
+        "cat", "cats", "kitten",
+    ),
+    "dog": (
+        "كلب", "كلبه", "كلاب", "كلابي", "كلبي", "جرو", "جراء",
+        "dog", "dogs", "puppy",
+    ),
+    "bird": (
+        "طير", "طائر", "طيور", "عصفور", "عصافير", "بادجي", "بدجي",
+        "كوكتيل", "كناري", "ببغاء", "bird", "birds",
+    ),
+    "turtle": ("سلحفاه", "سلحفه", "سلاحف", "turtle", "turtles"),
+    "rabbit": ("ارنب", "ارنبه", "ارانب", "rabbit", "rabbits"),
+    "rodent": ("هامستر", "قوارض", "جرذ", "فار", "hamster", "rodents"),
+}
+
+_ANIMAL_TYPE_FORMS = {
+    key: frozenset(normalize_arabic(term) for term in terms)
+    for key, terms in ANIMAL_TYPE_TERMS.items()
+}
+
+_FISH_SPECIES_TOKENS = frozenset(
+    token
+    for term in LIVE_FISH_SPECIES_TERMS
+    for token in normalize_arabic(term).split()
+    if len(token) >= 3
+)
+
+ANIMAL_TYPE_LABELS = {
+    "fish": "الأسماك",
+    "cat": "القطط",
+    "dog": "الكلاب",
+    "bird": "الطيور",
+    "turtle": "السلاحف",
+    "rabbit": "الأرانب",
+    "rodent": "القوارض",
+}
+
+_ANIMAL_TYPE_ORDER = ("fish", "cat", "dog", "bird", "turtle", "rabbit", "rodent")
+
+
+def _query_token_forms(text):
+    forms = set()
+    for token in normalize_arabic(text or "").split():
+        if token:
+            forms.update(token_forms(token))
+    return forms
+
+
+def _food_text_terms(text):
+    """هل يحتوي النص على كلمة تدل على الطعام/العلف؟"""
+    return _query_token_forms(text) & _FOOD_QUERY_TERM_FORMS
+
+
+def _strip_flavor_terms(norm_text):
+    """إزالة عبارات النكهة (مثل «بطعم السمك») حتى لا تُحسب نوع الحيوان."""
+    text = re.sub(r"(?:بنكهه|بطعم|نكهه|طعم)\s+\S+", " ", norm_text or "")
+    return re.sub(r"\s+", " ", text.replace("بالسمك", " ")).strip()
+
+
+def detect_animal_types(text):
+    """استخراج أنواع الحيوانات المذكورة في نص (سمك/قطط/كلاب/طيور...)."""
+    norm = _strip_flavor_terms(normalize_arabic(text or ""))
+    if not norm:
+        return set()
+    forms = _query_token_forms(norm)
+    found = {
+        key
+        for key, type_forms in _ANIMAL_TYPE_FORMS.items()
+        if forms & type_forms
+    }
+    if forms & _FISH_SPECIES_TOKENS:
+        found.add("fish")
+    return found
+
+
+def item_animal_types(item):
+    """أنواع الحيوانات التي يخدمها صنف الطعام حسب اسمه وملاحظاته وأسمائه البديلة."""
+    if not isinstance(item, dict):
+        return set()
+    text = " ".join(
+        str(item.get(key) or "")
+        for key in ("product", "aliases", "notes", "specs", "category")
+    )
+    return detect_animal_types(text)
+
+
+def is_food_query_intent(text):
+    """هل الرسالة استفسار عن توفر/سعر طعام (وليس سؤال رعاية أو مرض)؟"""
+    norm = normalize_arabic(text or "")
+    if not norm or not _food_text_terms(norm):
+        return False
+
+    forms = _query_token_forms(norm)
+    has_availability = False
+    for term in _FOOD_AVAILABILITY_TERMS:
+        if " " in term:
+            if term in norm:
+                has_availability = True
+                break
+        elif term in forms:
+            has_availability = True
+            break
+
+    has_care = False
+    for term in _FOOD_CARE_PHRASES:
+        if " " in term:
+            if term in norm:
+                has_care = True
+                break
+        elif term in forms or (len(term) >= 4 and term in norm):
+            has_care = True
+            break
+
+    if has_care and not has_availability:
+        return False
+    return True
+
+
+def _food_item_direct_match(item, query_norm):
+    """هل يذكر السؤال اسم الصنف أو أحد أسمائه البديلة صراحة؟"""
+    product_norm = normalize_arabic(item.get("product", ""))
+    if product_norm and len(product_norm) >= 3 and product_norm in query_norm:
+        return True
+    aliases_raw = str(item.get("aliases") or "")
+    for alias in re.split(r"[,،;؛/\n]+", aliases_raw):
+        alias_norm = normalize_arabic(alias.strip())
+        if alias_norm and len(alias_norm) >= 3 and alias_norm in query_norm:
+            return True
+    return False
+
+
+def select_food_items_for_query(items, query):
+    """اختيار أصناف الطعام التي تطابق نوع الحيوان المذكور في السؤال فقط."""
+    available_food = collect_food_items(items)
+    query_norm = normalize_arabic(query or "")
+    targets = detect_animal_types(query)
+    if not targets:
+        direct = [
+            it
+            for it in available_food
+            if _food_item_direct_match(it, query_norm)
+        ]
+        return direct, targets
+
+    matches = []
+    for it in available_food:
+        tags = item_animal_types(it)
+        if tags & targets:
+            matches.append(it)
+        elif not tags and _food_item_direct_match(it, query_norm):
+            matches.append(it)
+    return matches, targets
+
+
+def build_food_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
+    """بناء رد من المخزون لسؤال الطعام مقصوراً على نوع الحيوان المسؤول عنه."""
+    items = items or []
+    link = _shop_whatsapp_link(shop_url)
+
+    if not items:
+        return (
+            "أهلاً بك في محل «سوق الزينة» 🐠\n"
+            "قائمة المخزون والأسعار غير متاحة الآن لمعرفة المتوفر من الطعام.\n"
+            "يمكنك التواصل مع الإدارة مباشرة:\n"
+            f"{link}"
+        )
+
+    matches, targets = select_food_items_for_query(items, query)
+
+    if not targets:
+        if matches:
+            lines = [
+                "أهلاً بك في محل «سوق الزينة» 🐠",
+                "الأصناف المطابقة لطلبك:",
+            ]
+            for it in matches[:10]:
+                lines.append(
+                    f"▫️ *{it.get('product', '')}* — السعر: *{format_item_price(it)}* "
+                    f"— الحالة: *{it.get('status') or 'غير محدد'}*"
+                )
+            lines.append(f"\nللحجز والاستفسار المباشر:\n{link}")
+            return "\n".join(lines)
+        return (
+            "أهلاً بك في محل «سوق الزينة» 🐠\n"
+            "لأي حيوان تبحث عن طعام؟ (الأسماك، القطط، الكلاب، الطيور...)\n"
+            "اكتب نوع الحيوان وسأعرض لك الطعام المخصص له فقط."
+        )
+
+    labels = [
+        ANIMAL_TYPE_LABELS[key]
+        for key in _ANIMAL_TYPE_ORDER
+        if key in targets
+    ]
+    label_text = " و".join(labels)
+
+    if not matches:
+        return (
+            "أهلاً بك في محل «سوق الزينة» 🐠\n"
+            f"لا يوجد حالياً طعام متوفر مخصص لـ«{label_text}» في قائمة المخزون.\n"
+            "يمكنك التواصل مع الإدارة للتأكد من المتوفر أو طلب الصنف:\n"
+            f"{link}"
+        )
+
+    lines = [
+        "أهلاً بك في محل «سوق الزينة» 🐠",
+        f"أطعمة {label_text} المتوفرة حالياً:",
+    ]
+    for it in matches[:15]:
+        lines.append(
+            f"▫️ *{it.get('product', '')}* — السعر: *{format_item_price(it)}* "
+            f"— الحالة: *{it.get('status') or 'متوفر'}*"
+        )
+    lines.append(f"\nللحجز والاستفسار المباشر:\n{link}")
+    return "\n".join(lines)
+
+
 def parse_inventory_csv(csv_text, today=None, skip_invalid_expiry=False):
     """تحويل محتوى CSV الخاص بالمخزون إلى قائمة أصناف منظمة.
 
@@ -1223,13 +1503,15 @@ def format_inventory_text(items, max_chars=60000):
         )
         notes = str(it.get("notes") or "").strip()
         specs = str(it.get("specs") or "").strip()
+        aliases = str(it.get("aliases") or "").strip()
 
         note_str = f" ({notes})" if notes else ""
         spec_str = f" [مواصفات: {specs[:80]}]" if specs else ""
+        alias_str = f" [أسماء بديلة: {aliases[:120]}]" if aliases else ""
 
         lines.append(
             f"- [{category}] {product} | السعر: {price} ج | الحالة: {status}"
-            f"{note_str}{spec_str}"
+            f"{note_str}{spec_str}{alias_str}"
         )
 
     return "\n".join(lines)[:max_chars] or "لا توجد منتجات مسجلة حالياً."

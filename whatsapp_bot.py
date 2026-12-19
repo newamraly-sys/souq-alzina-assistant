@@ -21,10 +21,12 @@ if str(_BOT_DIR) not in sys.path:
 
 from shared_core import (  # noqa: E402
     DEFAULT_SHOP_WHATSAPP,
+    build_food_reply,
     build_live_fish_reply,
     classify_question,
     format_inventory_text,
     get_egypt_today,
+    is_food_query_intent,
     is_live_fish_intent,
     load_reference_docs,
     normalize_arabic,
@@ -153,6 +155,7 @@ def build_system_prompt(knowledge_text):
 3. إذا طلب العميل إتمام شراء أو توصيل أو التحدث للإدارة، أرسل له رابط رقم المحل الرئيسي مباشرة: https://wa.me/{MAIN_SHOP_WHATSAPP}
 4. عند تحليل صورة، اذكر أن التشخيص مبدئي وقدّم الإسعاف الآمن، وفي الحالات الخطيرة وجّهه لطبيب بيطري مختص.
 5. الأسماك الحية: المحل متخصص في بيع أسماك الزينة الحية وفق جدول المخزون والشيت. أي سؤال عن أسماك حية بأي لفظ أو اسم نوع يُجاب من قائمة الأسعار/الشيت. لا تستنتج من قواعد القطط أو الكلاب أن الأسماك غير متاحة، ولا تصرّح أبداً بأن المحل غير متخصص في الأسماك الحية أو لا يوفّرها. إذا لم تظهر الأسماك في قائمة الأسعار أو لم تكن القائمة متاحة، لا تستنتج عدم التوفر؛ وضّح أن التوفر اليومي يتأكد من الإدارة عبر الرابط.
+6. طعام كل نوع: عند سؤال العميل عن طعام حيوان معين (أسماك، قطط، كلاب، طيور...)، اعرض فقط أصناف الطعام المخصصة لهذا النوع بالاعتماد على اسم الصنف والملاحظات والأسماء البديلة، ولا تذكر أطعمة الأنواع الأخرى إطلاقاً. إذا لم يتضح نوع الحيوان فاسأل العميل. استخدم الأسماء البديلة المسجلة في الشيت (مثل «دراي قطط» = «طعام قطط») لمطابقة طلب العميل بالمنتج الرسمي.
 
 --- قائمة الأسعار والتوفر الحالية ---
 {inv}
@@ -180,6 +183,11 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
     if not img_bytes and is_live_fish_intent(prompt):
         items, _ = get_inventory_snapshot()
         return build_live_fish_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+
+    # حارس أسئلة الطعام: لا يعرض إلا طعام نوع الحيوان المذكور في السؤال.
+    if not img_bytes and is_food_query_intent(prompt):
+        items, _ = get_inventory_snapshot()
+        return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt)
 
     kb = select_relevant_knowledge(prompt + (" صورة تشخيص مرض طحالب" if img_bytes else ""))
     sys_prompt = build_system_prompt(kb)

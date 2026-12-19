@@ -30,10 +30,12 @@ if str(_BOT_DIR) not in sys.path:
 
 from shared_core import (  # noqa: E402
     DEFAULT_SHOP_WHATSAPP,
+    build_food_reply,
     build_live_fish_reply,
     classify_question,
     format_price,
     get_egypt_today,
+    is_food_query_intent,
     is_live_fish_category,
     is_live_fish_intent,
     load_reference_docs,
@@ -910,6 +912,15 @@ def build_system_prompt(knowledge_text, inventory_text=None):
    حتى لو كانت متوفرة في المحل.
 10. لا تكشف أسعار الشراء أو هوامش الربح
     أو المعلومات التجارية الداخلية.
+11. عند سؤال العميل عن طعام حيوان معين (أسماك،
+    قطط، كلاب، طيور...)، اعرض فقط أصناف الطعام
+    المخصصة لهذا النوع بالاعتماد على اسم الصنف
+    والملاحظات والأسماء البديلة، ولا تذكر أطعمة
+    الأنواع الأخرى إطلاقاً. إذا لم يتضح نوع الحيوان
+    فاسأل العميل.
+12. استخدم الأسماء البديلة المسجلة في قائمة
+    المنتجات (مثل «دراي قطط» = «طعام قطط»)
+    لمطابقة أسماء العملاء بالمنتج الرسمي.
 
 سادساً: التواصل وإتمام الطلبات
 1. وجّه العميل إلى وسيلة الطلب أو التواصل
@@ -1221,6 +1232,15 @@ if prompt:
             prompt,
         )
 
+    # حارس أسئلة الطعام: لا يعرض إلا طعام نوع الحيوان المذكور في السؤال.
+    food_guard_reply = None
+    if not img_bytes and not live_fish_guard_reply and is_food_query_intent(prompt):
+        food_guard_reply = build_food_reply(
+            inventory_items,
+            WHATSAPP_NUMBER,
+            prompt,
+        )
+
     system_prompt = build_system_prompt(
         relevant_kb,
         inventory_text=current_inventory_text,
@@ -1233,6 +1253,14 @@ if prompt:
 
         if live_fish_guard_reply:
             full_text = live_fish_guard_reply
+            st.markdown(full_text)
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": full_text,
+            })
+
+        elif food_guard_reply:
+            full_text = food_guard_reply
             st.markdown(full_text)
             st.session_state.messages.append({
                 "role": "assistant",
@@ -1556,7 +1584,7 @@ with tab_shop:
         def matches_filters(it):
             if show_only_avail and not it["available"]:
                 return False
-            if search_q and search_q.strip().lower() not in (it["product"] + " " + it["notes"] + " " + it["category"]).lower():
+            if search_q and search_q.strip().lower() not in (it["product"] + " " + it["notes"] + " " + it["category"] + " " + str(it.get("aliases") or "")).lower():
                 return False
             return True
 

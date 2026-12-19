@@ -21,11 +21,12 @@ if str(_BOT_DIR) not in sys.path:
 from shared_core import (  # noqa: E402
     DEFAULT_SHOP_WHATSAPP,
     EGYPT_TZ,
+    build_food_reply,
     build_live_fish_reply,
-    collect_food_items,
     format_inventory_text,
     format_price,
     get_egypt_today,
+    is_food_query_intent,
     is_live_fish_intent,
     load_reference_docs,
     normalize_arabic,
@@ -176,9 +177,9 @@ def search_catalog_fallback(prompt):
     if is_live_fish_intent(prompt):
         return build_live_fish_reply(items, MAIN_SHOP_WHATSAPP, prompt)
 
-    asking_food = any(term in p_norm for term in (
-        "اكل", "طعام", "غذاء", "علف"
-    ))
+    # حارس أسئلة الطعام: لا يعرض إلا طعام نوع الحيوان المذكور في السؤال.
+    if is_food_query_intent(prompt):
+        return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt)
 
     p_tokens = {w for w in p_norm.split() if len(w) >= 2}
     scored = []
@@ -192,9 +193,9 @@ def search_catalog_fallback(prompt):
         if prod_norm and prod_norm in p_norm:
             score += 10
         if aliases_norm:
-            for a in aliases_norm.split(","):
-                a_clean = a.strip()
-                if a_clean and a_clean in p_norm:
+            for a in re.split(r"[,،;؛\n]+", str(it.get("aliases") or "")):
+                a_clean = _norm_ar_text(a.strip())
+                if a_clean and len(a_clean) >= 3 and a_clean in p_norm:
                     score += 8
 
         prod_tokens = {w for w in prod_norm.split() if len(w) >= 2}
@@ -208,25 +209,6 @@ def search_catalog_fallback(prompt):
         if score > 0:
             is_avail = bool(it.get("available"))
             scored.append((1 if is_avail else 0, score, it))
-
-    if asking_food:
-        food_matches = []
-        available_food = collect_food_items(items)
-        for it in available_food:
-            prod_norm = _norm_ar_text(it.get("product", ""))
-            aliases_norm = _norm_ar_text(it.get("aliases", ""))
-            if prod_norm in p_norm or aliases_norm and aliases_norm in p_norm:
-                food_matches.append(it)
-        if not food_matches:
-            # سؤال عام عن الطعام: اعرض الأطعمة المتوفرة بدل تفويت السؤال للنموذج.
-            food_matches = available_food
-        if food_matches:
-            reply_lines = ["أهلاً بك في محل «سوق الزينة» 🐠\nأطعمة الأسماك المتوفرة المطابقة للسؤال:"]
-            for m in food_matches[:10]:
-                reply_lines.append(
-                    f"▫️ *{m['product']}* — السعر: *{_display_price(m)} ج* — الحالة: *{m.get('status') or 'متوفر'}*"
-                )
-            return "\n".join(reply_lines)
 
     if not scored:
         return None
@@ -322,7 +304,8 @@ def build_system_prompt(knowledge_text):
 قواعد فهم مصطلحات السوق (المعتمدة بالشيت):
 1. كلمة «دراي» أو «دراي فود»: تعني طعام قطط أو كلاب مجفف فقط، ولا تعني رمل أو تواليت.
 2. كلمة «كنز» أو «ظرف» أو «معلبات»: تعني طعام رطب (ويت فود).
-3. استعن بجدول المرادفات المتعلمة من الشيت أدناه لمعرفة نية العميل عند استخدام أسماء عامية:
+3. عند سؤال العميل عن طعام حيوان معين (أسماك، قطط، كلاب، طيور...)، اعرض فقط أصناف الطعام المخصصة لهذا النوع بالاعتماد على اسم الصنف والملاحظات والأسماء البديلة، ولا تذكر أطعمة الأنواع الأخرى إطلاقاً. إذا لم يتضح نوع الحيوان فاسأل العميل. استخدم الأسماء البديلة في الشيت (مثل «دراي قطط» = «طعام قطط») لمطابقة طلب العميل بالمنتج الرسمي.
+4. استعن بجدول المرادفات المتعلمة من الشيت أدناه لمعرفة نية العميل عند استخدام أسماء عامية:
 {aliases_context}
 
 القواعد السلوكية:
@@ -340,9 +323,16 @@ def build_system_prompt(knowledge_text):
 def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
     global WORKING_GROQ_MODEL
 
-    # إجابة مباشرة ومدققة للأسماك الحية، وللأسعار/التوفر عند سؤال مباشر عن المخزون؛
+    # إجابة مباشرة ومدققة للأسماك الحية، وللطعام حسب نوع الحيوان، وللأسعار/التوفر عند سؤال مباشر عن المخزون؛
     # لا يعتمد الرد عليها على تفسير النموذج، ولا تُختطف بها أسئلة الرعاية/الأمراض/الصور.
     if not img_bytes:
+        if is_food_query_intent(prompt):
+            refresh_inventory_cache()
+            return build_food_reply(
+                INVENTORY_CACHE.get("items", []),
+                MAIN_SHOP_WHATSAPP,
+                prompt,
+            )
         p_norm = _norm_ar_text(prompt)
         is_fish_question = is_live_fish_intent(prompt)
         is_catalog_question = any(

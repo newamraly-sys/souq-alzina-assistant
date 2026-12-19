@@ -33,13 +33,15 @@ const TEMPLATE_CONFIG = {
   ],
   WIDTHS: [220, 130, 95, 115, 220, 125, 105, 220, 210, 230],
   CATEGORIES: [
-    'أسماك زينة',
-    'طعام أسماك',
-    'مستلزمات',
-    'معدات',
-    'قطط',
-    'طيور',
-    'عروض',
+    'طعام',
+    'رمل قطط',
+    'مستلزمات وإكسسوارات',
+    'نظافة وعناية',
+    'لوازم أسماك الزينة والمعدات',
+    'أسماك وكائنات حية',
+    'نباتات',
+    'طيور زينة حية',
+    'نباتات زينة خضراء',
   ],
   AVAILABILITY: ['متوفر', 'غير متوفر'],
   DATA_ROWS: 500,
@@ -61,16 +63,17 @@ const TEMPLATE_CONFIG = {
 };
 
 const EXAMPLE_ROWS = [
-  ['نيو لايف سبكترا 100 مل', 'طعام أسماك', 85, 'متوفر', 'أقراص تغذية يومية', '2027-06-30', 0, '', '100 مل - أقراص', 'سبكترا، نيو لايف سبكترا'],
-  ['جوبي', 'أسماك زينة', 15, 'متوفر', '', '', 0, '', 'سمكة صغيرة - مناسبة للأحواض المجتمعية', 'سمك جوبي، جوبي'],
-  ['سخان حوض 100 واط', 'معدات', 450, 'غير متوفر', '', '', 0, '', '100 واط - مناسب حتى 120 لتر', 'سخان، هيتر'],
-  ['عرض بداية الحوض', 'عروض', 900, 'متوفر', 'حوض + فلتر + سخان', '2026-12-31', 0, '', 'حوض 60 سم', 'باقة بداية، عرض الحوض'],
-  ['طعام قطط 1 كجم', 'قطط', 180, 'متوفر', '', '2027-03-15', 0, '', '1 كجم - دجاج', 'أكل قطط، طعام قطط'],
+  ['نيو لايف سبكترا 100 مل', 'طعام', 85, 'متوفر', 'أقراص تغذية يومية لأسماك الزينة', '2027-06-30', 0, '', '100 مل - أقراص', 'سبكترا، نيو لايف سبكترا، طعام أسماك'],
+  ['جوبي', 'أسماك وكائنات حية', 15, 'متوفر', '', '', 0, '', 'سمكة صغيرة - مناسبة للأحواض المجتمعية', 'سمك جوبي، جوبي'],
+  ['سخان حوض 100 واط', 'لوازم أسماك الزينة والمعدات', 450, 'غير متوفر', '', '', 0, '', '100 واط - مناسب حتى 120 لتر', 'سخان، هيتر'],
+  ['رمل قطط 5 كجم', 'رمل قطط', 120, 'متوفر', 'رمل متكتل لقطط', '2027-12-31', 0, '', '5 كجم', 'رمل لقطط، رمل قطط'],
+  ['طعام قطط 1 كجم', 'طعام', 180, 'متوفر', 'طعام جاف للقطط', '2027-03-15', 0, '', '1 كجم - دجاج', 'دراي قطط، أكل قطط، طعام قطط'],
 ];
 
 const LIST_NOTES = [
-  'أضف أي قسم جديد في العمود A (حتى الصف 20) وسيظهر تلقائياً في القائمة المنسدلة بتبويب «المخزون».',
-  'أي قسم يحتوي على كلمة: عرض / عروض / باقة / باقات / توفير يُعامل تلقائياً كعرض في التطبيق.',
+  'أضف أي قسم جديد في العمود A (حتى الصف 100) وسيظهر تلقائياً في القائمة المنسدلة بتبويب «المخزون».',
+  'اكتب اسم الصنف الثابت في «المنتج»، والأسماء المتداولة في «أسماء بديلة» مفصولة بفواصل (مثل: دراي قطط، أكل قطط، طعام قطط).',
+  'اكتب نوع الحيوان بجانب كل طعام في اسم الصنف أو الملاحظات أو الأسماء البديلة (مثل: لأسماك الزينة، للقطط، للكلاب، للطيور) حتى يعرض البوت طعام النوع المطلوب فقط.',
   'اكتب حالة التوفر «متوفر» أو «غير متوفر» فقط؛ أي صيغة أخرى تُعتبر «غير محدد» ولن تظهر في «إظهار المتوفر فقط».',
 ];
 
@@ -88,20 +91,22 @@ const INSTRUCTION_ROWS = [
   ['blank', ''],
   ['heading', 'شرح الأعمدة'],
   ['normal', '• المنتج (إلزامي): اسم تجاري واضح وفريد، ويفضل ذكر الحجم/الوزن/القدرة للتمييز (مثال: نيو لايف سبكترا 100 مل).'],
-  ['normal', '• القسم: اختر من القائمة المنسدلة. الأقسام المتاحة: أسماك زينة، طعام أسماك، مستلزمات، معدات، قطط، طيور، عروض. أضف أقساماً جديدة من تبويب «القوائم».'],
+  ['normal', '• القسم: اختر من القائمة المنسدلة: طعام (للقطط والكلاب والطيور والأسماك)، رمل قطط، مستلزمات وإكسسوارات، نظافة وعناية، لوازم أسماك الزينة والمعدات، أسماك وكائنات حية، نباتات، طيور زينة حية، نباتات زينة خضراء. أضف أقساماً جديدة من تبويب «القوائم».'],
   ['normal', '• السعر: رقم فقط (مثال: 120 أو 120.50). اتركه فارغاً إذا كان السعر عند الطلب. السعر النصي غير المفهوم يُعرض كـ «تواصل للسعر».'],
   ['normal', '• التوفر: «متوفر» أو «غير متوفر» فقط. أي صيغة أخرى تُعتبر «غير محدد» ولن تظهر في «إظهار المتوفر فقط».'],
   ['normal', '• ملاحظات: نص قصير اختياري يظهر بجانب الصنف.'],
-  ['normal', '• تاريخ الانتهاء: بصيغة YYYY-MM-DD (مثال: 2027-06-30) أو DD/MM/YYYY. اتركه فارغاً للأصناف غير المنتهية. الأصناف المنتهية تُستبعد تلقائياً، وأي تاريخ غير صالح يجعل الصنف يُستبعد من التطبيق.'],
+  ['normal', '• تاريخ الانتهاء: بصيغة YYYY-MM-DD (مثال: 2027-06-30) أو DD/MM/YYYY. اتركه فارغاً للأصناف غير المنتهية. الأصناف المنتهية تُستبعد تلقائياً، والتاريخ غير الصالح يُحفظ مع تحذير في السجل.'],
   ['normal', '• عدد الطلبات: اتركه 0 أو فارغاً؛ يُستخدم لترتيب «الأكثر طلباً».'],
   ['normal', '• رابط الصورة: اختياري حالياً.'],
   ['normal', '• مواصفات الغلاف: وصف مختصر (مقاس، واط، مناسب لحوض...).'],
-  ['normal', '• أسماء بديلة: أسماء السوق العامية مفصولة بفواصل (مثال: سبكترا، نيو لايف سبكترا). تساعد البوت على فهم أسماء العملاء.'],
+  ['normal', '• أسماء بديلة: أسماء السوق المتداولة مفصولة بفواصل (مثال: سبكترا، نيو لايف سبكترا — أو لطعام القطط: دراي قطط، أكل قطط، طعام قطط). البوت يطابق سؤال العميل بها ويعرض اسم المنتج الرسمي وسعره، بينما يبقى اسم الصنف في «المنتج» ثابتاً.'],
+  ['normal', '• نوع الطعام: اكتب نوع الحيوان بجانب كل طعام في اسم الصنف أو الملاحظات أو الأسماء البديلة (مثال: لأسماك الزينة، للقطط، للكلاب، للطيور) حتى يعرض البوت طعام النوع المسؤول عنه فقط ولا يذكر بقية الأنواع.'],
   ['blank', ''],
   ['heading', 'ملاحظات مهمة'],
   ['normal', '• صف واحد لكل صنف، وبدون صفوف فارغة في المنتصف، وبدون تكرار نفس المنتج.'],
   ['normal', '• «المخزون» هو التبويب الأول حتى يكون هو المُصدَّر افتراضياً عند استخدام رابط export?format=csv بدون gid.'],
   ['normal', '• أي قسم يحتوي كلمة: عرض / عروض / باقة / باقات / توفير يُعامل تلقائياً كعرض في التطبيق.'],
+  ['normal', '• لتحديث قائمة الأقسام في جدول موجود مسبقاً دون حذف البيانات: من القائمة «قالب المخزون» ← «تحديث قائمة الأقسام فقط (بدون حذف البيانات)».'],
   ['normal', '• راجع تبويب «أمثلة» لرؤية نماذج إدخال صحيحة.'],
 ];
 
@@ -113,6 +118,8 @@ function onOpen() {
     SpreadsheetApp.getUi()
       .createMenu('قالب المخزون')
       .addItem('بناء / إعادة بناء القالب', 'buildInventoryTemplate')
+      .addSeparator()
+      .addItem('تحديث قائمة الأقسام فقط (بدون حذف البيانات)', 'updateInventoryCategories')
       .addToUi();
   } catch (err) {
     // نتجاهل الخطأ عند التشغيل بدون واجهة
@@ -181,6 +188,127 @@ function buildInventoryTemplate() {
   ss.setActiveSheet(inv);
   inv.getRange('A2').activate();
   ss.toast('تم بناء القالب بنجاح: المخزون، القوائم، أمثلة، تعليمات.', 'قالب المخزون', 6);
+}
+
+/**
+ * تحديث قائمة الأقسام والقوائم المنسدلة في الجدول الحالي دون حذف أي بيانات.
+ * يحدّث تبويب «القوائم» بالعمود A، ويطبّق القائمة المنسدلة على كل تبويب
+ * يحتوي عمود «القسم» (المخزون / المخزون والعروض / العروض...).
+ * كما يضيف عمود «أسماء بديلة» إلى رأس الجدول إن لم يكن موجوداً.
+ */
+function updateInventoryCategories() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const cfg = TEMPLATE_CONFIG;
+  const names = cfg.SHEETS;
+  const categories = cfg.CATEGORIES;
+
+  let lists = ss.getSheetByName(names.LISTS);
+  if (!lists) {
+    lists = ss.insertSheet(names.LISTS);
+  }
+
+  if (lists.getMaxRows() < Math.max(categories.length + 1, 100)) {
+    lists.insertRowsAfter(
+      lists.getMaxRows(),
+      Math.max(categories.length + 1, 100) - lists.getMaxRows()
+    );
+  }
+
+  const currentA1 = String(lists.getRange('A1').getValue() || '').trim();
+  if (!currentA1) {
+    lists.getRange(1, 1, 1, 3).setValues([['الأقسام', 'حالات التوفر', 'ملاحظات']]);
+    styleHeader_(lists.getRange(1, 1, 1, 3));
+    lists.setRowHeight(1, 32);
+    lists.setFrozenRows(1);
+    lists.setColumnWidth(1, 180);
+    lists.setColumnWidth(2, 160);
+    lists.setColumnWidth(3, 560);
+  }
+
+  // إعادة كتابة عمود الأقسام فقط مع الإبقاء على بقية الأعمدة والملاحظات.
+  const oldRows = Math.max(lists.getLastRow() - 1, 0);
+  const rowsToClear = Math.max(oldRows, categories.length);
+  if (rowsToClear > 0) {
+    lists.getRange(2, 1, rowsToClear, 1).clearContent();
+  }
+  lists.getRange(2, 1, categories.length, 1).setValues(
+    categories.map(function (c) { return [c]; })
+  );
+  lists.getRange(2, 1, categories.length, 1)
+    .setFontFamily('Arial')
+    .setFontSize(11)
+    .setFontColor(cfg.COLORS.DARK_TEXT)
+    .setHorizontalAlignment('right')
+    .setVerticalAlignment('middle')
+    .setBorder(
+      true, true, true, true, true, true,
+      cfg.COLORS.BORDER,
+      SpreadsheetApp.BorderStyle.SOLID
+    );
+
+  // التأكد من وجود حالات التوفر إذا كان التبويب جديداً أو فارغاً.
+  if (!String(lists.getRange('B2').getValue() || '').trim()) {
+    const availability = cfg.AVAILABILITY.map(function (a) { return [a]; });
+    lists.getRange(2, 2, availability.length, 1).setValues(availability);
+  }
+
+  const categoriesRange = lists.getRange('A2:A100');
+  const skipNames = [names.LISTS, names.EXAMPLES, names.INSTRUCTIONS];
+  let updatedSheets = 0;
+
+  ss.getSheets().forEach(function (sheet) {
+    const sheetName = sheet.getName();
+    if (skipNames.indexOf(sheetName) !== -1) return;
+    if (sheetName.indexOf('فواتير') !== -1) return;
+    if (sheet.getMaxRows() < 1 || sheet.getMaxColumns() < 1) return;
+
+    const lastCol = Math.max(sheet.getLastColumn(), 1);
+    const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+    let categoryCol = -1;
+    let hasAliases = false;
+    let lastHeaderCol = 0;
+
+    for (let i = 0; i < headers.length; i++) {
+      const header = String(headers[i] || '').trim();
+      if (header) lastHeaderCol = i + 1;
+      if (header === 'القسم') categoryCol = i + 1;
+      if (header === 'أسماء بديلة') hasAliases = true;
+    }
+    if (categoryCol === -1) return;
+
+    // إضافة عمود «أسماء بديلة» إن لم يكن موجوداً دون المساس بالأعمدة القائمة.
+    if (!hasAliases) {
+      const newCol = Math.max(lastHeaderCol, 1) + 1;
+      if (sheet.getMaxColumns() < newCol) {
+        sheet.insertColumnsAfter(
+          sheet.getMaxColumns(),
+          newCol - sheet.getMaxColumns()
+        );
+      }
+      const headerCell = sheet.getRange(1, newCol);
+      if (!String(headerCell.getValue() || '').trim()) {
+        headerCell.setValue('أسماء بديلة');
+      }
+    }
+
+    const categoryRule = SpreadsheetApp.newDataValidation()
+      .requireValueInRange(categoriesRange, true)
+      .setAllowInvalid(false)
+      .setHelpText('اختر القسم من القائمة المنسدلة.')
+      .build();
+    const maxRows = Math.max(sheet.getMaxRows(), 2);
+    sheet.getRange(2, categoryCol, maxRows - 1, 1).setDataValidation(categoryRule);
+    updatedSheets++;
+  });
+
+  if (typeof ss.toast === 'function') {
+    ss.toast(
+      'تم تحديث قائمة الأقسام (' + categories.length + ' أقسام) في ' +
+      updatedSheets + ' تبويب دون حذف أي بيانات.',
+      'قالب المخزون',
+      6
+    );
+  }
 }
 
 /**
@@ -288,7 +416,7 @@ function buildInventorySheet_(sheet) {
   // القوائم المنسدلة والتحقق من المدخلات
   const listsSheet = sheet.getParent().getSheetByName(cfg.SHEETS.LISTS);
   const categoryRule = SpreadsheetApp.newDataValidation()
-    .requireValueInRange(listsSheet.getRange('A2:A20'), true)
+    .requireValueInRange(listsSheet.getRange('A2:A100'), true)
     .setAllowInvalid(false)
     .setHelpText('اختر القسم من القائمة المنسدلة، أو أضف قسماً جديداً في تبويب «القوائم».')
     .build();
