@@ -37,6 +37,8 @@ from shared_core import (  # noqa: E402
 )
 import invoice_core  # noqa: E402
 from invoice_core import (  # noqa: E402
+    build_gemini_http_options,
+    build_invoice_unexpected_error_reply,
     check_webhook_health,
     handle_purchase_invoice,
 )
@@ -63,17 +65,17 @@ ADMIN_PHONE = normalize_msisdn(os.environ.get("ADMIN_PHONE") or DEFAULT_SHOP_WHA
 groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-# النماذج المعتمدة للرؤية والنصوص (تم التحقق منها من توثيق المزودين)
+# النماذج المعتمدة للرؤية والنصوص (المتاح حالياً أولاً لتقليل زمن الفحص)
 VISION_MODELS = [
-    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
     "gemini-3.6-flash",
 ]
 
 TEXT_FALLBACK_MODELS = [
+    "gemini-3.5-flash-lite",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
-    "gemini-3.5-flash-lite",
 ]
 
 PROCESSED_IDS = set()
@@ -413,14 +415,18 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
                 if img_bytes:
                     parts.append(types.Part.from_bytes(data=img_bytes, mime_type=img_mime or "image/jpeg"))
 
+                gemini_cfg_kwargs = {
+                    "system_instruction": sys_prompt,
+                    "temperature": 0.3,
+                    "max_output_tokens": 800,
+                }
+                http_opts = build_gemini_http_options(12, attempts=1)
+                if http_opts is not None:
+                    gemini_cfg_kwargs["http_options"] = http_opts
                 resp = gemini_client.models.generate_content(
                     model=m,
                     contents=[types.Content(role="user", parts=parts)],
-                    config=types.GenerateContentConfig(
-                        system_instruction=sys_prompt,
-                        temperature=0.3,
-                        max_output_tokens=800
-                    )
+                    config=types.GenerateContentConfig(**gemini_cfg_kwargs)
                 )
                 if resp.text:
                     print(f"GEMINI_SUCCESS: {m}", flush=True)
@@ -637,15 +643,20 @@ def run_self_diagnostics():
         gemini_last_err = ""
         for gemini_model in gemini_models:
             try:
+                diag_cfg_kwargs = {"max_output_tokens": 5}
+                http_opts = build_gemini_http_options(10, attempts=1)
+                if http_opts is not None:
+                    diag_cfg_kwargs["http_options"] = http_opts
                 gemini_client.models.generate_content(
                     model=gemini_model,
                     contents="ping",
-                    config=types.GenerateContentConfig(max_output_tokens=5)
+                    config=types.GenerateContentConfig(**diag_cfg_kwargs)
                 )
                 gemini_ok_model = gemini_model
                 break
             except Exception as e:
-                gemini_last_err = str(e)
+                gemini_last_err = str(e) or type(e).__name__
+                print(f"GEMINI_DIAG_FAIL ({gemini_model}):", repr(e), flush=True)
         if gemini_ok_model:
             report.append(f"✅ *محرك Gemini المجاني:* يعمل بنجاح ({gemini_ok_model}).")
         else:
@@ -679,6 +690,7 @@ def run_self_diagnostics():
 @app.route("/", defaults={"path": ""}, methods=["GET", "POST"])
 @app.route("/<path:path>", methods=["GET", "POST"])
 def catch_all(path):
+    request_started = time.monotonic()
     # تحقق الربط الأولي من Meta (GET)
     if request.method == "GET":
         mode = request.args.get("hub.mode")
@@ -770,34 +782,51 @@ def catch_all(path):
                                 sender,
                                 "⏳ جاري فحص الفاتورة بدقة عبر محرك الرؤية المجاني..."
                             )
-                            result = handle_purchase_invoice(
-                                img_bytes,
-                                img_mime,
-                                gemini_client=gemini_client,
-                                webhook_url=ORDER_WEBHOOK_URL,
-                                catalog_context=get_compact_catalog_for_prompt(),
-                                vision_models=VISION_MODELS,
-                            )
-                            invoice_json = result.get("invoice") or {}
-                            if invoice_json:
+                            try:
+                                result = handle_purchase_invoice(
+                                    img_bytes,
+                                    img_mime,
+                                    gemini_client=gemini_client,
+                                    webhook_url=ORDER_WEBHOOK_URL,
+                                    catalog_context=get_compact_catalog_for_prompt(),
+                                    vision_models=VISION_MODELS,
+                                    deadline=request_started + 46.0,
+                                )
+                                invoice_json = result.get("invoice") or {}
+                                if invoice_json:
+                                    print(
+                                        "PARSED_INVOICE_ITEMS_COUNT:",
+                                        len(invoice_json.get("items") or []),
+                                        "ITEMS:",
+                                        invoice_json.get("items"),
+                                        flush=True,
+                                    )
+                                fwd_info = result.get("forward") or {}
+                                if fwd_info:
+                                    print(
+                                        "APPS_SCRIPT_FWD_RES:",
+                                        fwd_info.get("ok"),
+                                        fwd_info.get("message"),
+                                        flush=True,
+                                    )
+                                reply_text = (
+                                    result.get("reply")
+                                    or "تعذرت معالجة الفاتورة."
+                                )
+                            except Exception as inv_err:
                                 print(
-                                    "PARSED_INVOICE_ITEMS_COUNT:",
-                                    len(invoice_json.get("items") or []),
-                                    "ITEMS:",
-                                    invoice_json.get("items"),
+                                    "INVOICE_PROCESSING_ERROR:",
+                                    repr(inv_err),
                                     flush=True,
                                 )
-                            fwd_info = result.get("forward") or {}
-                            if fwd_info:
-                                print(
-                                    "APPS_SCRIPT_FWD_RES:",
-                                    fwd_info.get("ok"),
-                                    fwd_info.get("message"),
-                                    flush=True,
+                                reply_text = build_invoice_unexpected_error_reply(
+                                    inv_err
                                 )
-                            send_whatsapp_text(
-                                sender,
-                                result.get("reply") or "تعذرت معالجة الفاتورة.",
+                            send_whatsapp_text(sender, reply_text)
+                            print(
+                                "INVOICE_TOTAL_SECONDS:",
+                                round(time.monotonic() - request_started, 2),
+                                flush=True,
                             )
                         else:
                             # تشخيص سمكة أو استفسار عميل مصحوب بصورة

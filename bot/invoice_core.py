@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import time
 from urllib.request import Request, urlopen
 
 try:  # pragma: no cover - يُدار في بيئة التشغيل الفعلية
@@ -23,11 +24,36 @@ except Exception:  # pragma: no cover
     genai_types = None
 
 
+# النموذج المجاني المتاح حالياً أولاً، ثم بقية النماذج كاحتياطي سريع.
 DEFAULT_VISION_MODELS = (
-    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
     "gemini-3.6-flash",
 )
+
+# حدود زمنية صارمة حتى لا تتجاوز دالة Vercel مهلة maxDuration (60 ثانية)
+# وتبقى هناك مساحة كافية للترحيل وإرسال الرد النهائي للمدير.
+PARSE_TOTAL_BUDGET_SECONDS = 28.0
+PER_MODEL_TIMEOUT_SECONDS = 18.0
+FORWARD_TIMEOUT_SECONDS = 20.0
+
+
+def build_gemini_http_options(timeout_seconds, attempts=1):
+    """إعداد مهلة زمنية وعدد محاولات محدود لطلبات Gemini (بدون إعادة محاولات تلقائية طويلة)."""
+    if genai_types is None:
+        return None
+    http_options_cls = getattr(genai_types, "HttpOptions", None)
+    if http_options_cls is None:
+        return None
+    kwargs = {"timeout": max(1000, int(float(timeout_seconds) * 1000))}
+    retry_cls = getattr(genai_types, "HttpRetryOptions", None)
+    if retry_cls is not None:
+        kwargs["retry_options"] = retry_cls(attempts=max(1, int(attempts)))
+    try:
+        return http_options_cls(**kwargs)
+    except Exception:
+        return None
+
 
 INVOICE_INSTRUCTION = """
 أنت مدقق حسابات ومخازن خبير لمحل «سوق الزينة».
@@ -112,8 +138,10 @@ def parse_invoice_image(
     gemini_client=None,
     catalog_context="",
     vision_models=None,
+    total_budget=None,
+    per_model_timeout=None,
 ):
-    """قراءة صورة الفاتورة عبر Gemini وإرجاع (data, error)."""
+    """قراءة صورة الفاتورة عبر Gemini وإرجاع (data, error) ضمن ميزانية زمنية محددة."""
     if not gemini_client:
         return None, "مفتاح GEMINI_API_KEY غير مضبوط بالسيرفر."
     if genai_types is None:
@@ -123,10 +151,20 @@ def parse_invoice_image(
         catalog_context=(catalog_context or "لا توجد قائمة أصناف متاحة حالياً.")
     )
 
-    models = tuple(vision_models or DEFAULT_VISION_MODELS)
+    models = tuple(dict.fromkeys(vision_models or DEFAULT_VISION_MODELS))
+    budget = float(total_budget or PARSE_TOTAL_BUDGET_SECONDS)
+    per_model_cap = float(per_model_timeout or PER_MODEL_TIMEOUT_SECONDS)
+    deadline = time.monotonic() + max(2.0, budget)
     last_err = ""
 
     for model_name in models:
+        remaining = deadline - time.monotonic()
+        if remaining < 1.0:
+            last_err = last_err or "انتهت المهلة المخصصة لقراءة الفاتورة."
+            break
+
+        attempt_timeout = min(per_model_cap, max(1.0, remaining))
+        attempt_started = time.monotonic()
         try:
             parts = [
                 genai_types.Part.from_text(text=prompt),
@@ -134,26 +172,54 @@ def parse_invoice_image(
                     data=img_bytes, mime_type=img_mime or "image/jpeg"
                 ),
             ]
+            config_kwargs = {
+                "response_mime_type": "application/json",
+                "temperature": 0.0,
+            }
+            http_opts = build_gemini_http_options(attempt_timeout, attempts=1)
+            if http_opts is not None:
+                config_kwargs["http_options"] = http_opts
+            try:
+                gen_config = genai_types.GenerateContentConfig(**config_kwargs)
+            except Exception:
+                config_kwargs.pop("http_options", None)
+                gen_config = genai_types.GenerateContentConfig(**config_kwargs)
+
             resp = gemini_client.models.generate_content(
                 model=model_name,
                 contents=[genai_types.Content(role="user", parts=parts)],
-                config=genai_types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.0,
-                ),
+                config=gen_config,
             )
             raw_text = (resp.text or "").strip()
             if not raw_text:
+                last_err = "رد فارغ من النموذج."
+                print(
+                    f"INVOICE_GEMINI_EMPTY model={model_name} "
+                    f"elapsed={time.monotonic() - attempt_started:.2f}s",
+                    flush=True,
+                )
                 continue
 
             clean_json = _clean_json_block(raw_text)
             data = json.loads(clean_json)
             normalized = _normalize_invoice_data(data)
             if normalized is not None:
+                print(
+                    f"INVOICE_GEMINI_OK model={model_name} "
+                    f"elapsed={time.monotonic() - attempt_started:.2f}s "
+                    f"items={len(normalized.get('items') or [])}",
+                    flush=True,
+                )
                 return normalized, None
+            last_err = "تعذر تطبيع بيانات الفاتورة."
         except Exception as e:
-            last_err = str(e)
-            print(f"INVOICE_OCR_ERROR ({model_name}):", repr(e), flush=True)
+            last_err = str(e) or type(e).__name__
+            print(
+                f"INVOICE_OCR_ERROR ({model_name}) "
+                f"elapsed={time.monotonic() - attempt_started:.2f}s:",
+                repr(e),
+                flush=True,
+            )
             if "429" in last_err:
                 return (
                     None,
@@ -183,7 +249,7 @@ def forward_invoice_to_apps_script(
     img_mime="image/jpeg",
     *,
     webhook_url=None,
-    timeout=22,
+    timeout=None,
 ):
     """إرسال الفاتورة إلى Apps Script وإرجاع نتيجة منظمة (ok, message, rows_added...)."""
     if not webhook_url:
@@ -209,7 +275,10 @@ def forward_invoice_to_apps_script(
             headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
             method="POST",
         )
-        with urlopen(req, timeout=timeout) as resp:
+        effective_timeout = float(
+            timeout if timeout is not None else FORWARD_TIMEOUT_SECONDS
+        )
+        with urlopen(req, timeout=max(2.0, effective_timeout)) as resp:
             body = resp.read().decode("utf-8", errors="replace").strip()
     except Exception as e:
         error_detail = str(e)
@@ -356,6 +425,16 @@ def build_invoice_failure_help():
     )
 
 
+def build_invoice_unexpected_error_reply(error):
+    """رد احتياطي يرسل للمدير عند حدوث خطأ غير متوقع حتى لا يبقى دون نتيجة."""
+    detail = str(error or "").strip()[:300] or "سبب غير معروف"
+    return (
+        "❌ حدث خطأ غير متوقع أثناء معالجة الفاتورة ولم يتم ترحيلها.\n"
+        f"السبب التقني: {detail}\n\n"
+        f"{build_invoice_failure_help()}"
+    )
+
+
 def format_invoice_summary(inv, forward_result=None):
     """صياغة ملخص الفاتورة مع حالة ترحيل صادقة (لا تدّعي نجاحاً غير مؤكد)."""
     inv = inv if isinstance(inv, dict) else {}
@@ -430,20 +509,43 @@ def handle_purchase_invoice(
     webhook_url=None,
     catalog_context="",
     vision_models=None,
+    deadline=None,
 ):
-    """المسار الكامل: قراءة الفاتورة ثم ترحيلها ثم إرجاع نتيجة ورد جاهز للإرسال."""
+    """المسار الكامل: قراءة الفاتورة ثم ترحيلها ثم إرجاع نتيجة ورد جاهز للإرسال.
+
+    deadline: وقت نهائي اختياري (من time.monotonic) لإنهاء القراءة والترحيل
+    قبل انتهاء مهلة دالة Vercel، مع ترك مساحة لإرسال الرد النهائي.
+    """
+    started = time.monotonic()
+    parse_budget = PARSE_TOTAL_BUDGET_SECONDS
+    if deadline is not None:
+        remaining = deadline - started
+        if remaining <= 6.0:
+            parse_budget = max(2.0, remaining - 3.0)
+        else:
+            parse_budget = max(
+                4.0,
+                min(PARSE_TOTAL_BUDGET_SECONDS, remaining - FORWARD_TIMEOUT_SECONDS),
+            )
+
     invoice_json, err = parse_invoice_image(
         img_bytes,
         img_mime or "image/jpeg",
         gemini_client=gemini_client,
         catalog_context=catalog_context,
         vision_models=vision_models,
+        total_budget=parse_budget,
     )
     if err or not invoice_json:
         error_text = err or "تعذر قراءة الفاتورة."
         reply = (
             f"❌ تعذر قراءة بيانات الفاتورة:\n{error_text}\n\n"
             f"{build_invoice_failure_help()}"
+        )
+        print(
+            f"INVOICE_PARSE_FAILED elapsed={time.monotonic() - started:.2f}s "
+            f"error={error_text[:160]}",
+            flush=True,
         )
         return {
             "ok": False,
@@ -454,14 +556,24 @@ def handle_purchase_invoice(
             "forward": None,
         }
 
+    forward_timeout = FORWARD_TIMEOUT_SECONDS
+    if deadline is not None:
+        remaining_after_parse = deadline - time.monotonic()
+        forward_timeout = max(3.0, min(FORWARD_TIMEOUT_SECONDS, remaining_after_parse))
+
     forward_result = forward_invoice_to_apps_script(
         invoice_json,
         img_bytes,
         img_mime or "image/jpeg",
         webhook_url=webhook_url,
+        timeout=forward_timeout,
     )
     reply = format_invoice_summary(invoice_json, forward_result)
     ok = bool(forward_result.get("ok"))
+    print(
+        f"INVOICE_DONE ok={ok} elapsed={time.monotonic() - started:.2f}s",
+        flush=True,
+    )
     return {
         "ok": ok,
         "stage": "forward",

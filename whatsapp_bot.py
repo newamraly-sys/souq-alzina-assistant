@@ -35,6 +35,8 @@ from shared_core import (  # noqa: E402
     verify_meta_signature,
 )
 from invoice_core import (  # noqa: E402
+    build_gemini_http_options,
+    build_invoice_unexpected_error_reply,
     check_webhook_health,
     handle_purchase_invoice,
 )
@@ -58,7 +60,7 @@ gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 PROCESSED_IDS = set()
 INVENTORY_CACHE = {"ts": 0, "text": "", "items": [], "updated_at": 0}
-INVOICE_VISION_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash"]
+INVOICE_VISION_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]
 INVENTORY_TTL_SECONDS = 30
 INVENTORY_MAX_CHARS = 60000
 
@@ -216,15 +218,22 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
             pass
 
     if gemini_client:
-        for m in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
+        for m in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"):
             try:
                 parts = [types.Part.from_text(text=prompt)]
                 if img_bytes:
                     parts.append(types.Part.from_bytes(data=img_bytes, mime_type=img_mime or "image/jpeg"))
+                gemini_cfg_kwargs = {
+                    "system_instruction": sys_prompt,
+                    "temperature": 0.3,
+                }
+                http_opts = build_gemini_http_options(12, attempts=1)
+                if http_opts is not None:
+                    gemini_cfg_kwargs["http_options"] = http_opts
                 resp = gemini_client.models.generate_content(
                     model=m,
                     contents=[types.Content(role="user", parts=parts)],
-                    config=types.GenerateContentConfig(system_instruction=sys_prompt, temperature=0.3)
+                    config=types.GenerateContentConfig(**gemini_cfg_kwargs)
                 )
                 if resp.text:
                     return resp.text.strip()
@@ -267,44 +276,53 @@ def handle_message_async(sender, prompt, media_id=None):
 
 def handle_invoice_async(sender, media_id):
     """مسار صور المدير: قراءة الفاتورة ثم ترحيلها إلى تبويب «فواتير الشراء»."""
-    img_bytes, img_mime = download_whatsapp_image(media_id)
-    if not img_bytes:
+    try:
+        img_bytes, img_mime = download_whatsapp_image(media_id)
+        if not img_bytes:
+            send_whatsapp_text(
+                sender,
+                "تعذر تحميل الصورة من خوادم واتساب، يرجى إعادة إرسالها.",
+            )
+            return
+
         send_whatsapp_text(
             sender,
-            "تعذر تحميل الصورة من خوادم واتساب، يرجى إعادة إرسالها.",
+            "⏳ جاري فحص الفاتورة بدقة عبر محرك الرؤية المجاني...",
         )
-        return
-
-    send_whatsapp_text(
-        sender,
-        "⏳ جاري فحص الفاتورة بدقة عبر محرك الرؤية المجاني...",
-    )
-    result = handle_purchase_invoice(
-        img_bytes,
-        img_mime or "image/jpeg",
-        gemini_client=gemini_client,
-        webhook_url=ORDER_WEBHOOK_URL,
-        catalog_context=get_inventory_text(),
-        vision_models=INVOICE_VISION_MODELS,
-    )
-    invoice_json = result.get("invoice") or {}
-    if invoice_json:
-        print(
-            "PARSED_INVOICE_ITEMS_COUNT:",
-            len(invoice_json.get("items") or []),
-            "ITEMS:",
-            invoice_json.get("items"),
-            flush=True,
+        result = handle_purchase_invoice(
+            img_bytes,
+            img_mime or "image/jpeg",
+            gemini_client=gemini_client,
+            webhook_url=ORDER_WEBHOOK_URL,
+            catalog_context=get_inventory_text(),
+            vision_models=INVOICE_VISION_MODELS,
         )
-    fwd_info = result.get("forward") or {}
-    if fwd_info:
-        print(
-            "APPS_SCRIPT_FWD_RES:",
-            fwd_info.get("ok"),
-            fwd_info.get("message"),
-            flush=True,
-        )
-    send_whatsapp_text(sender, result.get("reply") or "تعذرت معالجة الفاتورة.")
+        invoice_json = result.get("invoice") or {}
+        if invoice_json:
+            print(
+                "PARSED_INVOICE_ITEMS_COUNT:",
+                len(invoice_json.get("items") or []),
+                "ITEMS:",
+                invoice_json.get("items"),
+                flush=True,
+            )
+        fwd_info = result.get("forward") or {}
+        if fwd_info:
+            print(
+                "APPS_SCRIPT_FWD_RES:",
+                fwd_info.get("ok"),
+                fwd_info.get("message"),
+                flush=True,
+            )
+        send_whatsapp_text(sender, result.get("reply") or "تعذرت معالجة الفاتورة.")
+    except Exception as inv_err:
+        print("INVOICE_PROCESSING_ERROR:", repr(inv_err), flush=True)
+        try:
+            send_whatsapp_text(
+                sender, build_invoice_unexpected_error_reply(inv_err)
+            )
+        except Exception:
+            pass
 
 
 def run_self_diagnostics():
