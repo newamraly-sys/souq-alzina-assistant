@@ -5,6 +5,7 @@ import json
 import time
 import hmac
 import base64
+from datetime import datetime
 from pathlib import Path
 from urllib.request import urlopen, Request
 from flask import Flask, request, jsonify
@@ -18,17 +19,26 @@ if str(_BOT_DIR) not in sys.path:
     sys.path.insert(0, str(_BOT_DIR))
 
 from shared_core import (  # noqa: E402
-    ARABIC_DIGITS,
     DEFAULT_SHOP_WHATSAPP,
+    EGYPT_TZ,
+    build_live_fish_reply,
+    collect_food_items,
     format_inventory_text,
     format_price,
     get_egypt_today,
+    is_live_fish_intent,
     load_reference_docs,
     normalize_arabic,
     normalize_msisdn,
     parse_inventory_csv,
+    prioritize_live_fish,
     select_knowledge,
     verify_meta_signature,
+)
+import invoice_core  # noqa: E402
+from invoice_core import (  # noqa: E402
+    check_webhook_health,
+    handle_purchase_invoice,
 )
 
 app = Flask(__name__)
@@ -67,7 +77,7 @@ TEXT_FALLBACK_MODELS = [
 ]
 
 PROCESSED_IDS = set()
-INVENTORY_CACHE = {"ts": 0, "text": "", "items": [], "raw_csv": ""}
+INVENTORY_CACHE = {"ts": 0, "text": "", "items": [], "raw_csv": "", "updated_at": 0}
 WORKING_GROQ_MODEL = None
 
 # ==========================================
@@ -103,45 +113,70 @@ def refresh_inventory_cache(force=False):
     try:
         sep = "&" if "?" in SHEET_CSV_URL else "?"
         bust_url = f"{SHEET_CSV_URL}{sep}_ts={int(now)}"
-        req = Request(bust_url, headers={"User-Agent": "Mozilla/5.0", "Cache-Control": "no-cache"})
+        req = Request(
+            bust_url,
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Cache-Control": "no-cache",
+                "Pragma": "no-cache",
+            },
+        )
         with urlopen(req, timeout=8) as resp:
             content = resp.read().decode("utf-8-sig")
 
         items_list = parse_inventory_csv(content, today=get_egypt_today())
         INVENTORY_CACHE["items"] = items_list
-        INVENTORY_CACHE["text"] = format_inventory_text(items_list, max_chars=8000)
+        INVENTORY_CACHE["text"] = format_inventory_text(
+            prioritize_live_fish(items_list), max_chars=60000
+        )
         INVENTORY_CACHE["raw_csv"] = content
         INVENTORY_CACHE["ts"] = now
+        INVENTORY_CACHE["updated_at"] = now
     except Exception as e:
         print("INVENTORY_FETCH_ERROR:", repr(e), flush=True)
+        # نبقي آخر نسخة سليمة ونحدّث وقت المحاولة لمنع تكرار المحاولة مع كل رسالة.
+        INVENTORY_CACHE["ts"] = now
+        if not INVENTORY_CACHE["text"]:
+            INVENTORY_CACHE["text"] = "تعذّر قراءة قائمة الأسعار مؤقتاً."
 
 
-def get_compact_catalog_for_prompt():
+def get_compact_catalog_for_prompt(max_chars=60000):
     refresh_inventory_cache()
     items = INVENTORY_CACHE.get("items", [])
     if not items:
         return "لا توجد منتجات مسجلة في الشيت حالياً."
 
     entries = []
-    for it in items[:150]:
+    used_chars = 0
+    for it in items:
         product = it.get("product", "")
         cat = it.get("category", "عام")
         price = _display_price(it)
         status = it.get("status") or "غير محدد"
         aliases = f" | بدائل: {it['aliases']}" if it.get("aliases") else ""
-        entries.append(f"• {product} [{cat}] — السعر: {price} ج — الحالة: {status}{aliases}")
+        line = f"• {product} [{cat}] — السعر: {price} ج — الحالة: {status}{aliases}"
+        if entries and used_chars + len(line) + 1 > max_chars:
+            break
+        entries.append(line)
+        used_chars += len(line) + 1
     return "\n".join(entries)
 
 def search_catalog_fallback(prompt):
-    """خط دفاع مجاني: الرد المباشر بأسعار وتوفر الأصناف عند تعطل الذكاء الاصطناعي"""
+    """رد مباشر مدقق من المخزون للأسماك الحية وللأسعار/التوفر، وخط دفاع عند تعطل المحركات"""
     refresh_inventory_cache()
     items = INVENTORY_CACHE.get("items", [])
-    if not items:
-        return None
 
     p_norm = _norm_ar_text(prompt)
     if not p_norm:
         return None
+
+    # حارس الأسماك الحية: رد حاسم مباشر من الشيت بأي صياغة أو اسم نوع.
+    if is_live_fish_intent(prompt):
+        return build_live_fish_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+
+    asking_food = any(term in p_norm for term in (
+        "اكل", "طعام", "غذاء", "علف"
+    ))
 
     p_tokens = {w for w in p_norm.split() if len(w) >= 2}
     scored = []
@@ -172,6 +207,25 @@ def search_catalog_fallback(prompt):
             is_avail = bool(it.get("available"))
             scored.append((1 if is_avail else 0, score, it))
 
+    if asking_food:
+        food_matches = []
+        available_food = collect_food_items(items)
+        for it in available_food:
+            prod_norm = _norm_ar_text(it.get("product", ""))
+            aliases_norm = _norm_ar_text(it.get("aliases", ""))
+            if prod_norm in p_norm or aliases_norm and aliases_norm in p_norm:
+                food_matches.append(it)
+        if not food_matches:
+            # سؤال عام عن الطعام: اعرض الأطعمة المتوفرة بدل تفويت السؤال للنموذج.
+            food_matches = available_food
+        if food_matches:
+            reply_lines = ["أهلاً بك في محل «سوق الزينة» 🐠\nأطعمة الأسماك المتوفرة المطابقة للسؤال:"]
+            for m in food_matches[:10]:
+                reply_lines.append(
+                    f"▫️ *{m['product']}* — السعر: *{_display_price(m)} ج* — الحالة: *{m.get('status') or 'متوفر'}*"
+                )
+            return "\n".join(reply_lines)
+
     if not scored:
         return None
 
@@ -188,6 +242,7 @@ def search_catalog_fallback(prompt):
 
     reply_lines.append(f"\nللحجز أو الاستفسار المباشر، يسعدنا تواصلك مع إدارة المحل:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}")
     return "\n".join(reply_lines)
+
 
 def get_direct_drive_url(drive_url):
     url = (drive_url or "").strip()
@@ -260,6 +315,7 @@ def build_system_prompt(knowledge_text):
 - افترض «الصفر المعرفي» واشرح الخطوات والتنبيهات البسيطة بلغة لطيفة وغير منفرة، وقدّم المنفعة الصادقة دون ضغط بيعي.
 - القطط: لا نبيع القطط، ولكن تتوفر قطط للتبني لمن يرغب في رعايتها مع إمكانية الاستفسار عن المتاح حالياً، وتتوفر كافة مستلزماتها بأفضل جودة وسعر.
 - الكلاب: لا نبيع الكلاب حالياً، ولكن تتوفر كافة مستلزماتها بأفضل جودة وسعر.
+- الأسماك الحية: المحل متخصص في بيع أسماك الزينة الحية وفق جدول المخزون والشيت. أي سؤال عن أسماك حية بأي لفظ أو اسم نوع يُجاب من قائمة الأسعار/الشيت. لا تستنتج من قواعد القطط أو الكلاب أن الأسماك غير متاحة، ولا تصرّح أبداً بأن المحل غير متخصص في الأسماك الحية أو لا يوفّرها. إذا لم تظهر الأسماك في قائمة الأسعار أو لم تكن القائمة متاحة، لا تستنتج عدم التوفر؛ وضّح أن التوفر اليومي يتأكد من الإدارة عبر الرابط.
 
 قواعد فهم مصطلحات السوق (المعتمدة بالشيت):
 1. كلمة «دراي» أو «دراي فود»: تعني طعام قطط أو كلاب مجفف فقط، ولا تعني رمل أو تواليت.
@@ -281,6 +337,32 @@ def build_system_prompt(knowledge_text):
 
 def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
     global WORKING_GROQ_MODEL
+
+    # إجابة مباشرة ومدققة للأسماك الحية، وللأسعار/التوفر عند سؤال مباشر عن المخزون؛
+    # لا يعتمد الرد عليها على تفسير النموذج، ولا تُختطف بها أسئلة الرعاية/الأمراض/الصور.
+    if not img_bytes:
+        p_norm = _norm_ar_text(prompt)
+        is_fish_question = is_live_fish_intent(prompt)
+        is_catalog_question = any(
+            term in p_norm
+            for term in (
+                "سعر", "اسعار", "بكام", "بكم", "كام", "ثمن", "متوفر",
+                "توفر", "متاح", "موجود", "عندكم", "عندك", "تبيع", "بتبيع",
+                "للبيع", "قائمه", "قائمة", "انواع", "اصناف", "منتجات", "مواصفات",
+            )
+        ) and not any(
+            term in p_norm
+            for term in (
+                "علاج", "مرض", "مريض", "اعراض", "كيف", "ازاي", "طريقه", "ينفع",
+                "يعيش", "تعيش", "توافق", "تشخيص", "صوت", "عطل", "مشكله",
+                "تسريب", "بيصوت", "بتنقط", "مبيفتحش", "تنظيف",
+            )
+        )
+        if is_fish_question or is_catalog_question:
+            fallback_catalog = search_catalog_fallback(prompt)
+            if fallback_catalog:
+                return fallback_catalog
+
     kb = select_relevant_knowledge(prompt + (" صورة تشخيص" if img_bytes else ""), max_chars=3500)
     sys_prompt = build_system_prompt(kb)
 
@@ -356,195 +438,32 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
     return f"أهلاً بك في محل سوق الزينة 🐠\nيسعدنا تواصلك مع إدارة المحل مباشرة لإفادتك فوراً:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}"
 
 def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
-    """قراءة وتحليل الفواتير بدقة عبر نماذج الرؤية المعتمدة مع إخراج JSON"""
-    if not gemini_client:
-        return None, "مفتاح GEMINI_API_KEY غير مضبوط بالسيرفر."
-
-    catalog_context = get_compact_catalog_for_prompt()
-    prompt = f"""
-أنت مدقق حسابات ومخازن خبير لمحل «سوق الزينة».
-اقرأ صورة الفاتورة المرفقة بدقة تامة واستخرج بنودها في كائن JSON مطابق تماماً للهيكل الآتي:
-{{
-  "invoice_number": "رقم الفاتورة أو فارغ",
-  "date": "التاريخ بصيغة YYYY-MM-DD أو اليوم",
-  "party": "اسم المورد أو الشركة",
-  "items": [
-    {{
-      "supplier_code": "كود الصنف الإنجليزي إن وجد مثل mma13-301 أو فارغ",
-      "raw_name": "اسم الصنف المطبوع بالفاتورة نصاً",
-      "name_ar": "الاسم العربي التجاري الواضح المحدد لماهية الصنف",
-      "brand_arabic": "النطق العربي للماركة مثل سوبو أو دودزي",
-      "matched_existing_name": "اسم الصنف المطابق تماماً من دليل المحل أدناه إذا وجد تطابق وإلا فارغ",
-      "qty": 1,
-      "unit_price": 0.0,
-      "total": 0.0,
-      "detected_weight_kg": 0,
-      "detected_wattage": 0,
-      "category_guess": "معدات أحواض أو طعام أو أسماك زينة أو مستلزمات"
-    }}
-  ],
-  "printed_total": 0.0
-}}
-
-القواعد الصارمة:
-1. تجاهل أي شخبطة أو خطوط قلم جاف مارة فوق الأرقام والبنود.
-2. اعزل كود المورد في supplier_code ولا تدمج ماركات مختلفة أبداً.
-3. استخرج قدرة الواط (W) في detected_wattage إذا كان الصنف جهازاً كهربائياً (سخان، كشاف، فلتر).
-4. فرّق بدقة بين أطعمة القطط والكلاب.
-5. لا تضع قيمة في matched_existing_name إلا إذا كان الصنف مطابقاً بوضوح لصنف في دليل المحل أدناه.
-
-دليل الأصناف المعتمدة حالياً للربط:
-{catalog_context}
-"""
-    last_err = ""
-    for model_name in VISION_MODELS:
-        try:
-            parts = [
-                types.Part.from_text(text=prompt),
-                types.Part.from_bytes(data=img_bytes, mime_type=img_mime or "image/jpeg")
-            ]
-            resp = gemini_client.models.generate_content(
-                model=model_name,
-                contents=[types.Content(role="user", parts=parts)],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.0
-                )
-            )
-            raw_text = (resp.text or "").strip()
-            if raw_text:
-                clean_json = re.sub(r'^```json\s*|\s*```$', '', raw_text, flags=re.MULTILINE).strip()
-                data = json.loads(clean_json)
-                if isinstance(data, dict):
-                    items = data.get("items")
-                    if not isinstance(items, list):
-                        items = []
-                    normalized_items = []
-                    for it in items:
-                        if not isinstance(it, dict):
-                            continue
-                        item_copy = dict(it)
-                        name_val = str(
-                            item_copy.get("name_ar")
-                            or item_copy.get("name")
-                            or item_copy.get("raw_name")
-                            or ""
-                        ).strip()
-                        raw_val = str(item_copy.get("raw_name") or name_val).strip()
-                        if name_val:
-                            item_copy["name_ar"] = name_val
-                            item_copy["raw_name"] = raw_val
-                            item_copy.setdefault("name", name_val)
-                            normalized_items.append(item_copy)
-                    data["items"] = normalized_items
-                    return data, None
-        except Exception as e:
-            last_err = str(e)
-            print(f"INVOICE_OCR_ERROR ({model_name}):", repr(e), flush=True)
-            if "429" in last_err:
-                return None, "⚠️ تم الوصول للحد المؤقت لطلبات فحص الصور المجاني. برجاء الانتظار دقيقة واحدة وإعادة المحاولة."
-            continue
-
-    return None, f"تعذر قراءة الفاتورة بوضوح (السبب التقني: {last_err})"
+    """توافق خلفي: قراءة الفاتورة عبر وحدة invoice_core المشتركة."""
+    return invoice_core.parse_invoice_image(
+        img_bytes,
+        img_mime,
+        gemini_client=gemini_client,
+        catalog_context=get_compact_catalog_for_prompt(),
+        vision_models=VISION_MODELS,
+    )
 
 
 def forward_invoice_to_apps_script(invoice_data, img_bytes, img_mime="image/jpeg"):
-    if not ORDER_WEBHOOK_URL:
-        return False, "رابط ORDER_WEBHOOK_URL غير مضبوط في متغيرات البيئة."
-    try:
-        inv_obj = invoice_data if isinstance(invoice_data, dict) else {}
-        items = inv_obj.get("items") or []
-        if not items:
-            return False, "قائمة الأصناف المستخرجة (items) فارغة."
+    """توافق خلفي: إرجاع (ok, message) بعد الترحيل عبر وحدة invoice_core."""
+    result = invoice_core.forward_invoice_to_apps_script(
+        invoice_data,
+        img_bytes,
+        img_mime,
+        webhook_url=ORDER_WEBHOOK_URL,
+    )
+    return bool(result.get("ok")), result.get("message") or result.get("raw") or ""
 
-        payload = json.dumps({
-            "type": "purchase_invoice",
-            "invoice": inv_obj,
-            "image_base64": base64.b64encode(img_bytes).decode("utf-8") if img_bytes else "",
-            "image_mime": img_mime or "image/jpeg"
-        }).encode("utf-8")
 
-        req = Request(
-            ORDER_WEBHOOK_URL,
-            data=payload,
-            headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
-            method="POST"
-        )
-        with urlopen(req, timeout=22) as resp:
-            body = resp.read().decode("utf-8", errors="replace").strip()
+def format_invoice_summary(inv, forward_result=None):
+    """توافق خلفي: صياغة ملخص الفاتورة عبر وحدة invoice_core."""
+    return invoice_core.format_invoice_summary(inv, forward_result)
 
-        print("APPS_SCRIPT_FWD_RES:", body, flush=True)
 
-        parsed = None
-        try:
-            parsed = json.loads(body) if body else None
-        except Exception:
-            parsed = None
-
-        if not isinstance(parsed, dict):
-            return False, f"رد غير صالح من Apps Script: {body[:160]}"
-
-        if parsed.get("status") != "success":
-            return False, parsed.get("message") or body[:160]
-
-        rows_added = int(parsed.get("rows_added") or 0)
-        if rows_added <= 0:
-            return False, f"تم الاستلام لكن لم تُضاف صفوف (items_count={parsed.get('items_count')}, rows_added={rows_added})."
-
-        try:
-            refresh_inventory_cache(force=True)
-        except Exception:
-            pass
-        return True, body
-    except Exception as e:
-        print("APPS_SCRIPT_FORWARD_ERROR:", repr(e), flush=True)
-        return False, str(e)
-
-def _to_float(val, default=0.0):
-    if val is None or val == "":
-        return default
-    try:
-        cleaned = str(val).translate(ARABIC_DIGITS).replace(",", "").strip()
-        return float(cleaned)
-    except (ValueError, TypeError):
-        return default
-
-def format_invoice_summary(inv):
-    inv = inv if isinstance(inv, dict) else {}
-    party = inv.get("party") or "مورد عام"
-    inv_no = inv.get("invoice_number") or "بدون رقم"
-    date = inv.get("date") or "اليوم"
-    lines = [
-        "🧾 *تم استلام وقراءة الفاتورة بنجاح*",
-        f"🏢 *المورد:* {party} | *رقم:* {inv_no}",
-        f"📅 *التاريخ:* {date}\n",
-        "📋 *البنود المستخرجة:*"
-    ]
-    items = inv.get("items") or []
-    total_calc = 0.0
-    for idx, it in enumerate(items, 1):
-        if not isinstance(it, dict):
-            continue
-        name = it.get("name_ar") or it.get("raw_name") or f"بند {idx}"
-        qty = _to_float(it.get("qty"), 1.0)
-        price = _to_float(it.get("unit_price"), 0.0)
-        raw_tot = it.get("total")
-        tot = _to_float(raw_tot, qty * price) if raw_tot not in (None, "") else (qty * price)
-        total_calc += tot
-        code_str = f" [كود: {it['supplier_code']}]" if it.get("supplier_code") else ""
-        lines.append(f"{idx}. {name}{code_str}\n   الكمية: {qty:g} | السعر: {price:.2f} ج | الإجمالي: {tot:.2f} ج")
-
-    lines.append(f"\n💰 *مجموع البنود المحسوب:* {total_calc:.2f} ج")
-    printed_raw = inv.get("printed_total")
-    if printed_raw not in (None, "", 0, "0"):
-        printed_val = _to_float(printed_raw, 0.0)
-        lines.append(f"📑 *الإجمالي المطبوع:* {printed_val:.2f} ج")
-        if abs(total_calc - printed_val) > 0.5:
-            lines.append("⚠️ *تنبيه:* يوجد فرق بين مجموع البنود المحسوب والإجمالي المطبوع، يُرجى مراجعة الفاتورة.")
-
-    lines.append("\n✅ تم ترحيل الفاتورة وتحديث المخزون وأرشفة صورتها في Google Drive.")
-    lines.append("💡 *يمكنك تعديل أي صنف في الشيت وسيتعلم النظام التسمية تلقائياً.*")
-    return "\n".join(lines)
 def send_whatsapp_text(to_number, text):
     recipient = str(to_number or "").strip()
     body = (text or "").strip()
@@ -666,12 +585,30 @@ def run_self_diagnostics():
     report = ["🔍 *تقرير الفحص الذاتي للنظام (100% Free):*"]
 
     # 1. فحص الشيت
-    try:
-        refresh_inventory_cache(force=True)
-        items_count = len(INVENTORY_CACHE.get("items", []))
-        report.append(f"✅ *جدول المخزون (Sheets):* متصل ({items_count} صنف مسجل).")
-    except Exception as e:
-        report.append(f"❌ *جدول المخزون (Sheets):* خطأ ({str(e)[:50]}).")
+    if not SHEET_CSV_URL:
+        report.append("❌ *جدول المخزون (Sheets):* رابط SHEET_CSV_URL غير مضبوط.")
+    else:
+        try:
+            refresh_inventory_cache(force=True)
+            items_count = len(INVENTORY_CACHE.get("items", []))
+            if items_count:
+                updated_at = INVENTORY_CACHE.get("updated_at") or 0
+                updated_str = (
+                    datetime.fromtimestamp(updated_at, EGYPT_TZ).strftime("%Y-%m-%d %H:%M")
+                    if updated_at
+                    else "غير معروف"
+                )
+                report.append(
+                    f"✅ *جدول المخزون (Sheets):* متصل ({items_count} صنف مسجل — "
+                    f"آخر تحديث: {updated_str} بتوقيت القاهرة)."
+                )
+            else:
+                report.append(
+                    "⚠️ *جدول المخزون (Sheets):* تم الاتصال لكن لم تُقرأ أصناف؛ "
+                    "راجع الرابط والتبويب."
+                )
+        except Exception as e:
+            report.append(f"❌ *جدول المخزون (Sheets):* خطأ ({str(e)[:50]}).")
 
     # 2. فحص Groq
     if groq_client:
@@ -708,8 +645,22 @@ def run_self_diagnostics():
     else:
         report.append("❌ *محرك Gemini:* المفتاح غير مسجل.")
 
+    # 4. فحص ويب هوك الشيت (Apps Script)
+    if ORDER_WEBHOOK_URL:
+        health = check_webhook_health(ORDER_WEBHOOK_URL)
+        if health.get("ok"):
+            report.append(f"✅ *ويب هوك الشيت (ORDER_WEBHOOK_URL):* {health.get('message')}")
+        else:
+            report.append(
+                f"❌ *ويب هوك الشيت (ORDER_WEBHOOK_URL):* {str(health.get('message'))[:140]}"
+            )
+    else:
+        report.append("❌ *ويب هوك الشيت (ORDER_WEBHOOK_URL):* غير مضبوط.")
+
     admin_num = globals().get("ADMIN_PHONE") or "غير محدد"
     report.append(f"\n📱 *رقم المدير المعتمد:* {admin_num}")
+    if not globals().get("ADMIN_PHONE"):
+        report.append("⚠️ *ADMIN_PHONE:* غير مضبوط؛ صور الفواتير من المدير لن تُرحَّل.")
     report.append("🚀 النظام مهيأ للعمل المجاني الدائم وتجاوز أي أعطال تلقائياً.")
     return "\n".join(report)
 # ==========================================
@@ -809,13 +760,16 @@ def catch_all(path):
                                 sender,
                                 "⏳ جاري فحص الفاتورة بدقة عبر محرك الرؤية المجاني..."
                             )
-                            invoice_json, err = parse_invoice_image(img_bytes, img_mime)
-                            if err or not invoice_json:
-                                send_whatsapp_text(
-                                    sender,
-                                    f"تعذر قراءة بيانات الفاتورة:\n{err}"
-                                )
-                            else:
+                            result = handle_purchase_invoice(
+                                img_bytes,
+                                img_mime,
+                                gemini_client=gemini_client,
+                                webhook_url=ORDER_WEBHOOK_URL,
+                                catalog_context=get_compact_catalog_for_prompt(),
+                                vision_models=VISION_MODELS,
+                            )
+                            invoice_json = result.get("invoice") or {}
+                            if invoice_json:
                                 print(
                                     "PARSED_INVOICE_ITEMS_COUNT:",
                                     len(invoice_json.get("items") or []),
@@ -823,17 +777,18 @@ def catch_all(path):
                                     invoice_json.get("items"),
                                     flush=True,
                                 )
-                                ok, fwd_res = forward_invoice_to_apps_script(
-                                    invoice_json, img_bytes, img_mime
+                            fwd_info = result.get("forward") or {}
+                            if fwd_info:
+                                print(
+                                    "APPS_SCRIPT_FWD_RES:",
+                                    fwd_info.get("ok"),
+                                    fwd_info.get("message"),
+                                    flush=True,
                                 )
-                                print("APPS_SCRIPT_FWD_RES:", ok, fwd_res, flush=True)
-                                summary = format_invoice_summary(invoice_json)
-                                if not ok:
-                                    summary += (
-                                        "\n\n⚠️ *ملاحظة:* تمت قراءة الفاتورة، لكن تعذر "
-                                        f"تأكيد الترحيل التلقائي للشيت ({str(fwd_res)[:120]})."
-                                    )
-                                send_whatsapp_text(sender, summary)
+                            send_whatsapp_text(
+                                sender,
+                                result.get("reply") or "تعذرت معالجة الفاتورة.",
+                            )
                         else:
                             # تشخيص سمكة أو استفسار عميل مصحوب بصورة
                             diag_prompt = (

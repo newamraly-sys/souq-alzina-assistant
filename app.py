@@ -30,9 +30,12 @@ if str(_BOT_DIR) not in sys.path:
 
 from shared_core import (  # noqa: E402
     DEFAULT_SHOP_WHATSAPP,
+    build_live_fish_reply,
     classify_question,
     format_price,
     get_egypt_today,
+    is_live_fish_category,
+    is_live_fish_intent,
     load_reference_docs,
     matches_keyword,
     normalize_arabic as normalize,
@@ -436,7 +439,7 @@ def _bust_csv_cache(url: str) -> str:
         return url
     parsed = urlparse(url)
     query = dict(parse_qsl(parsed.query))
-    query["_cb"] = str(int(time.time() // 30))
+    query["_cb"] = str(int(time.time()))
     return urlunparse(parsed._replace(query=urlencode(query)))
 
 
@@ -480,7 +483,7 @@ def load_inventory_from_sheet(csv_url):
         items = parse_inventory_csv(
             content,
             today=get_egypt_today(),
-            skip_invalid_expiry=True,
+            skip_invalid_expiry=False,
         )
 
         for it in items:
@@ -501,7 +504,7 @@ def load_inventory_from_sheet(csv_url):
         return []
 
 
-def build_inventory_text(items, max_chars=8000):
+def build_inventory_text(items, max_chars=60000):
     """
     تحويل قائمة المنتجات إلى نص منظم
     لإرساله إلى نموذج الذكاء الاصطناعي.
@@ -523,7 +526,7 @@ def build_inventory_text(items, max_chars=8000):
     try:
         max_chars = int(max_chars)
     except (ValueError, TypeError):
-        max_chars = 3500
+        max_chars = 60000
 
     if max_chars <= 0:
         return ""
@@ -534,7 +537,8 @@ def build_inventory_text(items, max_chars=8000):
         text = " ".join(text.split())
         return text[:limit]
 
-    lines = []
+    live_fish_lines = []
+    other_lines = []
 
     for it in items:
 
@@ -593,23 +597,31 @@ def build_inventory_text(items, max_chars=8000):
             if expiry else ""
         )
 
-        # تجهيز الملاحظات
+        # تجهيز الملاحظات وأسماء البديلة
         notes = clean_field(
             it.get("notes"),
             180
         )
+        aliases = clean_field(
+            it.get("aliases"),
+            180
+        )
 
         note_str = f" | ملاحظات: {notes}" if notes else ""
+        alias_str = f" | أسماء بديلة: {aliases}" if aliases else ""
 
-        # إنشاء سجل كامل للمنتج
+        # إنشاء سجل كامل للمنتج؛ يشمل الأقسام الحية وغير الحية بلا استثناء.
         line = (
             f"- [{category}] {product} "
             f"| السعر: {price_str} "
             f"| الحالة: {status}"
-            f"{exp_str}{note_str}"
+            f"{exp_str}{note_str}{alias_str}"
         )
 
-        lines.append(line)
+        is_live_fish = is_live_fish_category(category)
+        (live_fish_lines if is_live_fish else other_lines).append(line)
+
+    lines = live_fish_lines + other_lines
 
     if not lines:
         return "لا توجد منتجات صالحة للعرض حالياً."
@@ -881,6 +893,8 @@ def build_system_prompt(knowledge_text, inventory_text=None):
 خامساً: المنتجات والأسعار والتوفر
 1. استخدم قائمة المنتجات والأسعار الحالية أدناه
    باعتبارها المصدر التجاري المعتمد.
+   إذا سُئلت عن أسعار الأسماك المتوفرة، اعرض الأسطر الموجودة في أقسام الأسماك الحية والأسماك الزينة والحالة متوفر فقط.
+   الأسماك الحية: المحل متخصص في بيع أسماك الزينة الحية وفق جدول المخزون والشيت. أي سؤال عن أسماك حية بأي لفظ أو اسم نوع يُجاب من قائمة الأسعار/الشيت. لا تستنتج من قواعد القطط أو الكلاب أن الأسماك غير متاحة، ولا تصرّح أبداً بأن المحل غير متخصص في الأسماك الحية أو لا يوفّرها. إذا لم تظهر الأسماك في قائمة الأسعار أو لم تكن القائمة متاحة، لا تستنتج عدم التوفر؛ وضّح أن التوفر اليومي يتأكد من الإدارة عبر الرابط.
 2. لا تخترع أسعاراً أو كميات أو مواصفات.
 3. استخدم سعر البيع المسجل فقط، ولا تستنتج
    السعر من سعر التكلفة أو من منتجات مشابهة.
@@ -1023,6 +1037,25 @@ tab_chat, tab_shop, tab_calc, tab_compat = st.tabs([
 ])
 
 
+# تحميل المخزون قبل معالجة أي سؤال من المحادثة.
+# هذا يضمن أن مطالبة النظام تحتوي دائمًا أحدث نسخة من جدول الأسعار.
+fetched_inventory = (
+    load_inventory_from_sheet(SHEET_CSV_URL) if SHEET_CSV_URL else []
+)
+if fetched_inventory:
+    st.session_state.inventory_items = fetched_inventory
+elif "inventory_items" not in st.session_state:
+    st.session_state.inventory_items = []
+
+inventory_items = st.session_state.inventory_items
+if inventory_items:
+    inventory_text = build_inventory_text(inventory_items, max_chars=60000)
+    st.session_state["inventory_text"] = inventory_text
+    globals()["inventory_text"] = inventory_text
+elif not st.session_state.get("inventory_text"):
+    inventory_text = build_inventory_text([], max_chars=60000)
+    st.session_state["inventory_text"] = inventory_text
+
 
 # ==========================================
 # التبويب 1: المحادثة والتشخيص بالصور
@@ -1089,6 +1122,12 @@ with tab_chat:
                     st.session_state.selected_example = ex
                     st.rerun()
 
+    # === شريط إدخال المحادثة ===
+    prompt = st.chat_input(
+        "اكتب سؤالك هنا (أو اسأل عن الأسعار والعروض والصور)...",
+        key="main_chat_input",
+    )
+
     # === عرض سجل المحادثة ===
     for msg in st.session_state.messages:
         with st.chat_message(msg["role"]):
@@ -1096,11 +1135,6 @@ with tab_chat:
                 st.image(msg["image_bytes"], width=240)
 
             st.markdown(msg["content"])
-
-    # === استقبال السؤال (في المستوى الرئيسي ليثبت في الأسفل) ===
-prompt = st.chat_input(
-    "اكتب سؤالك هنا (أو اسأل عن الأسعار والعروض والصور)..."
-)
 
 is_example = False
 analyze_requested = bool(st.session_state.get("analyze_image_now", False))
@@ -1160,11 +1194,33 @@ if prompt:
 
     # === تجهيز المعرفة والسياق وقائمة الأسعار المحدّثة ===
     relevant_kb = select_relevant_knowledge(prompt)
-    current_inventory_text = (
-        st.session_state.get("inventory_text")
-        or globals().get("inventory_text")
-        or ""
+
+    # تحديث المخزون مباشرة قبل كل سؤال حتى لا يبقى النص القديم من الجلسة السابقة.
+    fetched_items = (
+        load_inventory_from_sheet(SHEET_CSV_URL) if SHEET_CSV_URL else []
     )
+    if fetched_items:
+        inventory_items = fetched_items
+    else:
+        inventory_items = st.session_state.get("inventory_items") or []
+    st.session_state["inventory_items"] = inventory_items
+    if inventory_items:
+        current_inventory_text = build_inventory_text(inventory_items, max_chars=60000)
+    else:
+        current_inventory_text = st.session_state.get("inventory_text") or ""
+
+    st.session_state["inventory_text"] = current_inventory_text
+    globals()["inventory_text"] = current_inventory_text
+
+    # حارس الأسماك الحية: رد حاسم مباشر من الشيت قبل استدعاء النموذج.
+    live_fish_guard_reply = None
+    if not img_bytes and is_live_fish_intent(prompt):
+        live_fish_guard_reply = build_live_fish_reply(
+            inventory_items,
+            WHATSAPP_NUMBER,
+            prompt,
+        )
+
     system_prompt = build_system_prompt(
         relevant_kb,
         inventory_text=current_inventory_text,
@@ -1175,7 +1231,15 @@ if prompt:
     # === توليد رد المساعد ===
     with st.chat_message("assistant"):
 
-        if not groq_client and not gemini_client:
+        if live_fish_guard_reply:
+            full_text = live_fish_guard_reply
+            st.markdown(full_text)
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": full_text,
+            })
+
+        elif not groq_client and not gemini_client:
 
             full_text = (
                 "عذراً، لم يتم ضبط مفاتيح التشغيل "
@@ -1406,6 +1470,11 @@ with tab_shop:
         if st.button("🔄 تحديث القائمة", use_container_width=True):
             load_inventory_from_sheet.clear()
             st.session_state.pop("inventory_text", None)
+            fresh_items = (
+                load_inventory_from_sheet(SHEET_CSV_URL) if SHEET_CSV_URL else []
+            )
+            if fresh_items:
+                st.session_state["inventory_items"] = fresh_items
             st.rerun()
 
     if "cart" not in st.session_state:
@@ -1456,16 +1525,13 @@ with tab_shop:
                         elif it["id"] in st.session_state.cart:
                             del st.session_state.cart[it["id"]]
 
-    if "inventory_items" not in locals() and "inventory_items" not in globals():
-        inventory_items = load_inventory_from_sheet(SHEET_CSV_URL) if SHEET_CSV_URL else []
-
     # تحويل قائمة المنتجات المحدّثة إلى نص وتخزينه للدردشة وبناء الـ System Prompt
     if inventory_items:
-        built_inv_text = build_inventory_text(inventory_items, max_chars=8000)
+        built_inv_text = build_inventory_text(inventory_items, max_chars=60000)
         st.session_state["inventory_text"] = built_inv_text
         globals()["inventory_text"] = built_inv_text
     elif not st.session_state.get("inventory_text"):
-        st.session_state["inventory_text"] = build_inventory_text([], max_chars=7000)
+        st.session_state["inventory_text"] = build_inventory_text([], max_chars=60000)
 
     if not SHEET_CSV_URL:
         st.info("لم يتم ربط رابط جدول الأسعار (`SHEET_CSV_URL`) في إعدادات `Secrets` بعد.")

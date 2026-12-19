@@ -18,6 +18,7 @@ import csv
 import hashlib
 import hmac
 import io
+import logging
 import os
 import re
 import unicodedata
@@ -815,6 +816,305 @@ def _norm_header_key(key):
     return re.sub(r"[أإآٱ]", "ا", (key or "").strip())
 
 
+# === تصنيف الأصناف من جدول المخزون ===
+
+# مصطلحات تصنف الأصناف كأطعمة (وليست أسماك حية)
+FOOD_CATEGORY_TERMS = ("طعام", "غذاء", "علف", "اكل", "أكل")
+
+
+def is_food_category(category):
+    """هل هذا القسم هو قسم الأطعمة (طعام/غذاء/علف/أكل) وليس أسماك حية؟"""
+    c = normalize_arabic(str(category or "")).strip()
+    return any(t in c for t in FOOD_CATEGORY_TERMS)
+
+
+def is_live_fish_category(category):
+    """هل هذا القسم يعني أسماك زينة حية (مثل: أسماك زينة، أسماك زينه...)"""
+    c = normalize_arabic(str(category or "")).strip()
+    if not c or is_food_category(category):
+        return False
+    return "اسماك" in c
+
+
+def is_live_fish_item(item):
+    """هل هذا السجل هو صنف أسماك زينة حية متوفر في المخزون؟"""
+    if not isinstance(item, dict):
+        return False
+    if not item.get("available"):
+        return False
+    return is_live_fish_category(item.get("category", ""))
+
+
+def collect_live_fish(items):
+    """استخراج الأسماك الحية المتوفرة من قائمة المخزون."""
+    return [it for it in (items or []) if is_live_fish_item(it)]
+
+
+def collect_food_items(items):
+    """استخراج أطعمة الأسماك المتوفرة من قائمة المخزون."""
+    return [
+        it
+        for it in (items or [])
+        if it.get("available") and is_food_category(it.get("category", ""))
+    ]
+
+
+def prioritize_live_fish(items):
+    """إعادة ترتيب الأصناف بحيث تظهر أسماك الزينة الحية أولاً داخل نص البرومبت.
+
+    مهم جداً لأن نص القائمة يُقص عند حد أقصى للأحرف، فلو كانت الأسماك
+    في أسفل الشيت قد تُقص ولا يراها النموذج فيظن أن المحل لا يبيع أسماكاً.
+    """
+    live, others = [], []
+    for it in items or []:
+        if isinstance(it, dict) and is_live_fish_category(it.get("category", "")):
+            live.append(it)
+        else:
+            others.append(it)
+    return live + others
+
+
+# ==========================================
+# حارس الأسماك الحية (كشف النية + الرد الحاسم)
+# ==========================================
+
+# أسماء أنواع أسماك الزينة الشائعة (تُطبع بعد normalize_arabic)
+LIVE_FISH_SPECIES_TERMS = tuple(
+    normalize_arabic(term)
+    for term in (
+        # عربية
+        "جوبي", "فايتر", "بيتا", "مولي", "بلاتي", "انجل", "انجل فيش",
+        "تترا", "نيون", "كاردينال", "كوريدوراس", "جولدن", "ديسكس",
+        "اوسكار", "جورامي", "جرامي", "سوردتيل", "راميريزي", "بارب",
+        "دانويو", "راسبورا", "بليكو", "بليكوستوموس", "لوتش", "كلون",
+        "فيش", "جولد فيش", "كوي", "اروانا", "سيكلد", "سكلد",
+        "فرونتوسا", "باكو", "بافر", "شيكلاد",
+        # إنجليزية
+        "guppy", "betta", "fighter", "molly", "platy", "angel",
+        "tetra", "neon", "cardinal", "corydoras", "cory", "discus",
+        "oscar", "goldfish", "gourami", "swordtail", "danio", "barb",
+        "rasbora", "loach", "pleco", "koi", "arowana", "killifish",
+    )
+    if normalize_arabic(term)
+)
+
+# ألفاظ تدل على أن السؤال عن رعاية/مرض/توافق/تغذية/معدات وليس عن توفر أسماك حية للبيع.
+LIVE_FISH_NON_SALE_TERMS = tuple(
+    normalize_arabic(term)
+    for term in (
+        # أمراض ورعاية وعلاج
+        "مرض", "امراض", "مريض", "مريضه", "علاج", "نقط", "بيضاء",
+        "تعفن", "فطريات", "فطر", "استسقاء", "مثانه", "مات", "ماتت",
+        "نفوق", "خمول", "تعبان", "تعبانه", "تشخيص", "قرح", "قرحه",
+        "جرح", "جروح", "انتفاخ", "فقدان الشهيه", "مش بياكل", "مش بتاكل",
+        "لا ياكل", "لا تاكل", "ما ياكل", "ما بتاكل", "بتاكل", "بياكل",
+        "ياكل", "تاكل", "بتتغذى", "بتغذي", "زعانف", "حرش",
+        "بياض", "بقع", "بقعه", "عين", "عيون", "غشاوه", "غيمه", "خياشيم",
+        "افرازات", "اختناق", "عائمه", "مقلوبه", "سباحه", "رائحه", "تورم",
+        "احمرار", "جلد", "قشور", "منتفخ", "حكه", "هرش", "مخاط", "براز",
+        "فضلات", "ديدان", "قمل", "حلم", "خامل", "كسول", "امساك", "اسهال",
+        "دواء", "علاجات", "مضاد حيوي", "جرعه", "اعراض", "رعايه",
+        "اعتن", "اهتم", "كيف", "ازاي", "طريقه", "خطوات", "مبتدئ",
+        "مبتدئين", "اختيار", "اختار",
+        # توافق
+        "توافق", "يتعايش", "يعيش", "تعيش", "بتعيش", "مع بعض", "في نفس الحوض",
+        "يضرب", "شراسه", "ينفع مع", "بتموت", "تموت",
+        # حوض ومعدات ومياه
+        "حوض", "احواض", "فلتر", "فلاتر", "ميديا", "نترات", "نيتريت",
+        "امونيا", "كلور", "مياه", "ماء", "سخان", "حراره", "درجه",
+        "دوره", "تاسيس", "اكسجين", "مضخه", "اضاءه", "اضاء", "نبات",
+        "نباتات", "طحالب", "طحلب", "تفريخ", "تزاوج", "بيض", "ولاده",
+        "زريعه", "تكاثر", "حجم", "سعه", "لتر", "تنظيف", "تغيير",
+        "صيانه", "سماد", "تربه", "سيكلر", "لمبه", "لمبات", "كهرباء",
+        # أغذية ومعلبات ومنتجات غير حية
+        "طعام", "اكل", "غذاء", "علف", "تغذيه", "دراي", "كنز", "معلبات",
+        "ارتيميا", "زيت", "مجمد", "مشوي", "مقلي", "فيليه",
+        # حيوانات أخرى
+        "قط", "قطط", "قطه", "كلب", "كلاب", "طيور", "طير", "بادجي",
+        "كوكتيل", "كناري", "سلحفاه", "سلاحف", "ريتريفر",
+    )
+    if normalize_arabic(term)
+)
+
+# كلمات عامة لا تُستخدم في مطابقة اسم السمكة المطلوبة داخل أسماء الأصناف.
+_FISH_QUERY_STOPWORDS = frozenset(
+    normalize_arabic(word)
+    for word in (
+        "سمك", "سمكه", "اسماك", "فيش", "fish", "الزينه", "زينه",
+        "حي", "حيه", "عندكم", "عندك", "هل", "فيه", "في", "من", "ايه",
+        "ما", "ماذا", "بكام", "بكم", "سعر", "اسعار", "متوفر", "متوفره",
+        "موجود", "متاح", "توفر", "للبيع", "بيع", "تبيع", "بتبيع",
+        "بتجيبوا", "تجيبوا", "اشتري", "عايز", "عايزه", "اريد", "ممكن",
+        "لو", "سمحت", "عن", "او", "و", "ال", "هو", "هي", "دي", "ده",
+        "Available", "price", "buy",
+    )
+    if normalize_arabic(word)
+)
+
+
+def _arabic_token_forms(text):
+    """إرجاع صيغ كل كلمات النص بعد التطبيع (بدون أل التعريف وحروف العطف)."""
+    forms = set()
+    for token in normalize_arabic(text).split():
+        forms.update(token_forms(token))
+    return forms
+
+
+def _norm_text_has_term(norm_text, norm_terms):
+    """هل يحتوي النص المطبع على أي مصطلح من القائمة (مع مراعاة اللواحق البسيطة)؟"""
+    if not norm_text or not norm_terms:
+        return False
+    token_forms_set = _arabic_token_forms(norm_text)
+    for term in norm_terms:
+        if " " in term:
+            if term in norm_text:
+                return True
+            continue
+        if term in token_forms_set:
+            return True
+        if len(term) >= 3 and term in norm_text:
+            return True
+        for form in token_forms_set:
+            if len(form) > len(term) and form.startswith(term):
+                return True
+    return False
+
+
+def is_live_fish_intent(text):
+    """كشف ما إذا كان السؤال يستفسر عن توفر/بيع أسماك الزينة الحية بأي لفظ.
+
+    يشمل الأسئلة المباشرة (سمك/أسماك) وأسئلة أسماء الأنواع (عندك جوبي؟)،
+    ويستثني أسئلة الرعاية والأمراض والتوافق والتغذية والمعدات والأحياء الأخرى.
+    """
+    norm = normalize_arabic(text)
+    if not norm:
+        return False
+
+    fish_signal = any(term in norm for term in ("سمك", "اسماك", "fish"))
+    if not fish_signal:
+        token_forms_set = _arabic_token_forms(norm)
+        fish_signal = bool(token_forms_set & set(LIVE_FISH_SPECIES_TERMS))
+    if not fish_signal:
+        return False
+
+    if _norm_text_has_term(norm, LIVE_FISH_NON_SALE_TERMS):
+        return False
+    return True
+
+
+def format_item_price(item):
+    """تنسيق سعر صنف للعرض في ردود العملاء."""
+    if not isinstance(item, dict):
+        return "تواصل للسعر"
+    raw = str(item.get("raw_price") or "").strip()
+    if raw:
+        if any(ch.isdigit() for ch in raw):
+            return raw if ("ج" in raw or "جنيه" in raw) else f"{raw} ج"
+        return raw
+    try:
+        numeric = float(item.get("price") or 0)
+    except (ValueError, TypeError):
+        numeric = 0.0
+    if numeric > 0:
+        return f"{format_price(numeric)} ج"
+    return "تواصل للسعر"
+
+
+def _shop_whatsapp_link(shop_url):
+    value = str(shop_url or DEFAULT_SHOP_WHATSAPP).strip()
+    if value.startswith(("http://", "https://")):
+        return value
+    digits = normalize_msisdn(value) or DEFAULT_SHOP_WHATSAPP
+    return f"https://wa.me/{digits}"
+
+
+def _fish_query_forms(query):
+    forms = set()
+    for token in normalize_arabic(query).split():
+        if token in _FISH_QUERY_STOPWORDS or len(token) < 2:
+            continue
+        forms.update(token_forms(token))
+    return forms
+
+
+def _fish_item_match_forms(item):
+    text = " ".join(
+        str(item.get(key) or "")
+        for key in ("product", "aliases")
+    )
+    forms = set()
+    for token in normalize_arabic(text).split():
+        if len(token) < 2:
+            continue
+        forms.update(token_forms(token))
+    return forms
+
+
+def build_live_fish_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
+    """بناء رد حاسم عن الأسماك الحية من المخزون دون أي نفي للبيع.
+
+    - إذا توجد أسماك حية متوفرة: يعرضها بالأسعار (ويرشح المطابق للسؤال إن وُجد).
+    - إذا لم توجد: يوضح أن المحل متخصص في أسماك الزينة الحية وأن التوفر
+      يتغير يومياً ويُؤكد من الإدارة، ولا ينفي البيع أبداً.
+    """
+    items = items or []
+    link = _shop_whatsapp_link(shop_url)
+    live = collect_live_fish(items)
+
+    if not live:
+        if not items:
+            return (
+                "أهلاً بك في محل «سوق الزينة» 🐠\n"
+                "المحل متخصص في بيع أسماك الزينة الحية، لكن قائمة المخزون والأسعار "
+                "غير متاحة الآن للتأكد من المتوفر اليوم.\n"
+                "يمكنك التأكد فوراً من التوفر الحالي عبر الإدارة:\n"
+                f"{link}"
+            )
+        return (
+            "أهلاً بك في محل «سوق الزينة» 🐠\n"
+            "المحل متخصص في بيع أسماك الزينة الحية، ولا توجد حالياً أصناف أسماك حية "
+            "مسجلة بحالة «متوفر» في جدول المخزون.\n"
+            "توقف الجدول لا يعني عدم بيع الأسماك، والتوفر يتغير يومياً؛ "
+            "يمكنك تأكيد المتاح الآن عبر الإدارة:\n"
+            f"{link}"
+        )
+
+    query_forms = _fish_query_forms(query)
+    matched = []
+    if query_forms:
+        for it in live:
+            if query_forms & _fish_item_match_forms(it):
+                matched.append(it)
+
+    if matched:
+        lines = [
+            "أهلاً بك في محل «سوق الزينة» 🐠\n"
+            "أسماك الزينة الحية المتوفرة المطابقة لطلبك:"
+        ]
+        shown = matched
+    elif query_forms:
+        lines = [
+            "أهلاً بك في محل «سوق الزينة» 🐠\n"
+            "لم أجد صنفاً مطابقاً تماماً لطلبك ضمن الأسماك الحية المتوفرة حالياً، "
+            "وهذه الأسماك الحية المتوفرة الآن:"
+        ]
+        shown = live
+    else:
+        lines = [
+            "أهلاً بك في محل «سوق الزينة» 🐠\n"
+            "أسماك الزينة الحية المتوفرة حالياً:"
+        ]
+        shown = live
+
+    for item in shown[:50]:
+        product = str(item.get("product") or "").strip() or "سمكة زينة"
+        lines.append(
+            f"▫️ *{product}* — السعر: *{format_item_price(item)}* — متوفر"
+        )
+    lines.append(f"\nللحجز والاستفسار المباشر:\n{link}")
+    return "\n".join(lines)
+
+
 def parse_inventory_csv(csv_text, today=None, skip_invalid_expiry=False):
     """تحويل محتوى CSV الخاص بالمخزون إلى قائمة أصناف منظمة.
 
@@ -857,6 +1157,11 @@ def parse_inventory_csv(csv_text, today=None, skip_invalid_expiry=False):
             except (ValueError, TypeError):
                 if skip_invalid_expiry:
                     continue
+                logging.getLogger(__name__).warning(
+                    "Invalid expiry date %r for product %r; keeping item without expiry.",
+                    expiry_text,
+                    product,
+                )
                 exp_date = None
             if exp_date is not None and exp_date < today:
                 continue
@@ -894,7 +1199,7 @@ def parse_inventory_csv(csv_text, today=None, skip_invalid_expiry=False):
     return items
 
 
-def format_inventory_text(items, max_chars=8000):
+def format_inventory_text(items, max_chars=60000):
     """تحويل قائمة الأصناف إلى نص مختصر يصلح لبرومبت الذكاء الاصطناعي."""
     lines = []
 

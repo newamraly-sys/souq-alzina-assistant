@@ -21,12 +21,22 @@ if str(_BOT_DIR) not in sys.path:
 
 from shared_core import (  # noqa: E402
     DEFAULT_SHOP_WHATSAPP,
+    build_live_fish_reply,
     classify_question,
     format_inventory_text,
+    get_egypt_today,
+    is_live_fish_intent,
     load_reference_docs,
+    normalize_arabic,
+    normalize_msisdn,
     parse_inventory_csv,
+    prioritize_live_fish,
     select_knowledge,
     verify_meta_signature,
+)
+from invoice_core import (  # noqa: E402
+    check_webhook_health,
+    handle_purchase_invoice,
 )
 
 app = Flask(__name__)
@@ -41,32 +51,71 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 SHEET_CSV_URL = os.environ.get("SHEET_CSV_URL", "")
 ORDER_WEBHOOK_URL = os.environ.get("ORDER_WEBHOOK_URL", "")
 MAIN_SHOP_WHATSAPP = os.environ.get("MAIN_SHOP_WHATSAPP") or DEFAULT_SHOP_WHATSAPP
+ADMIN_PHONE = normalize_msisdn(os.environ.get("ADMIN_PHONE") or DEFAULT_SHOP_WHATSAPP)
 
 groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 PROCESSED_IDS = set()
-INVENTORY_CACHE = {"ts": 0, "text": ""}
+INVENTORY_CACHE = {"ts": 0, "text": "", "items": [], "updated_at": 0}
+INVOICE_VISION_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash"]
+INVENTORY_TTL_SECONDS = 30
+INVENTORY_MAX_CHARS = 60000
 
 DOCS_DICT = load_reference_docs()
 
-def get_inventory_text():
+
+def refresh_inventory_cache(force=False):
+    """تحديث كاش المخزون مع تجاوز كاش Google والاحتفاظ بآخر نسخة سليمة."""
     now = time.time()
-    if now - INVENTORY_CACHE["ts"] < 120 and INVENTORY_CACHE["text"]:
-        return INVENTORY_CACHE["text"]
+    if (
+        not force
+        and INVENTORY_CACHE["text"]
+        and (now - INVENTORY_CACHE["ts"] < INVENTORY_TTL_SECONDS)
+    ):
+        return
     if not SHEET_CSV_URL:
-        return "لا توجد قائمة أسعار محدثة حالياً."
+        if not INVENTORY_CACHE["text"]:
+            INVENTORY_CACHE["text"] = "لا توجد قائمة أسعار محدثة حالياً."
+        INVENTORY_CACHE["ts"] = now
+        return
     try:
-        req = Request(SHEET_CSV_URL, headers={"User-Agent": "Mozilla/5.0"})
+        sep = "&" if "?" in SHEET_CSV_URL else "?"
+        bust_url = f"{SHEET_CSV_URL}{sep}_ts={int(now)}"
+        req = Request(
+            bust_url,
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Cache-Control": "no-cache",
+                "Pragma": "no-cache",
+            },
+        )
         with urlopen(req, timeout=10) as resp:
             content = resp.read().decode("utf-8-sig")
-        items = parse_inventory_csv(content)
-        text = format_inventory_text(items, max_chars=3500)
-        INVENTORY_CACHE["ts"] = now
+        items = parse_inventory_csv(content, today=get_egypt_today())
+        text = format_inventory_text(
+            prioritize_live_fish(items), max_chars=INVENTORY_MAX_CHARS
+        )
+        INVENTORY_CACHE["items"] = items
         INVENTORY_CACHE["text"] = text
-        return text
-    except Exception:
-        return INVENTORY_CACHE["text"] or "تعذّر قراءة قائمة الأسعار مؤقتاً."
+        INVENTORY_CACHE["updated_at"] = now
+        INVENTORY_CACHE["ts"] = now
+    except Exception as e:
+        print("INVENTORY_FETCH_ERROR:", repr(e), flush=True)
+        # نبقي آخر نسخة سليمة (إن وُجدت) ونمنع إعادة المحاولة مع كل رسالة خلال فترة الكاش.
+        INVENTORY_CACHE["ts"] = now
+        if not INVENTORY_CACHE["text"]:
+            INVENTORY_CACHE["text"] = "تعذّر قراءة قائمة الأسعار مؤقتاً."
+
+
+def get_inventory_snapshot():
+    refresh_inventory_cache()
+    return INVENTORY_CACHE.get("items") or [], INVENTORY_CACHE.get("text") or ""
+
+
+def get_inventory_text():
+    _, text = get_inventory_snapshot()
+    return text or "لا توجد قائمة أسعار محدثة حالياً."
 
 def log_question_to_sheet(question_text, has_image=False):
     if not ORDER_WEBHOOK_URL or not question_text:
@@ -101,6 +150,7 @@ def build_system_prompt(knowledge_text):
 2. استند أولاً إلى قاعدة المعرفة وقائمة الأسعار الحية أدناه، ولا تخمّن أي سعر غير موجود.
 3. إذا طلب العميل إتمام شراء أو توصيل أو التحدث للإدارة، أرسل له رابط رقم المحل الرئيسي مباشرة: https://wa.me/{MAIN_SHOP_WHATSAPP}
 4. عند تحليل صورة، اذكر أن التشخيص مبدئي وقدّم الإسعاف الآمن، وفي الحالات الخطيرة وجّهه لطبيب بيطري مختص.
+5. الأسماك الحية: المحل متخصص في بيع أسماك الزينة الحية وفق جدول المخزون والشيت. أي سؤال عن أسماك حية بأي لفظ أو اسم نوع يُجاب من قائمة الأسعار/الشيت. لا تستنتج من قواعد القطط أو الكلاب أن الأسماك غير متاحة، ولا تصرّح أبداً بأن المحل غير متخصص في الأسماك الحية أو لا يوفّرها. إذا لم تظهر الأسماك في قائمة الأسعار أو لم تكن القائمة متاحة، لا تستنتج عدم التوفر؛ وضّح أن التوفر اليومي يتأكد من الإدارة عبر الرابط.
 
 --- قائمة الأسعار والتوفر الحالية ---
 {inv}
@@ -124,6 +174,11 @@ def download_whatsapp_image(media_id):
         return None, None
 
 def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
+    # حارس الأسماك الحية: رد حاسم مباشر من الشيت قبل استدعاء النموذج.
+    if not img_bytes and is_live_fish_intent(prompt):
+        items, _ = get_inventory_snapshot()
+        return build_live_fish_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+
     kb = select_relevant_knowledge(prompt + (" صورة تشخيص مرض طحالب" if img_bytes else ""))
     sys_prompt = build_system_prompt(kb)
 
@@ -209,6 +264,102 @@ def handle_message_async(sender, prompt, media_id=None):
     reply = generate_ai_reply(prompt, img_bytes, img_mime)
     send_whatsapp_text(sender, reply)
 
+
+def handle_invoice_async(sender, media_id):
+    """مسار صور المدير: قراءة الفاتورة ثم ترحيلها إلى تبويب «فواتير الشراء»."""
+    img_bytes, img_mime = download_whatsapp_image(media_id)
+    if not img_bytes:
+        send_whatsapp_text(
+            sender,
+            "تعذر تحميل الصورة من خوادم واتساب، يرجى إعادة إرسالها.",
+        )
+        return
+
+    send_whatsapp_text(
+        sender,
+        "⏳ جاري فحص الفاتورة بدقة عبر محرك الرؤية المجاني...",
+    )
+    result = handle_purchase_invoice(
+        img_bytes,
+        img_mime or "image/jpeg",
+        gemini_client=gemini_client,
+        webhook_url=ORDER_WEBHOOK_URL,
+        catalog_context=get_inventory_text(),
+        vision_models=INVOICE_VISION_MODELS,
+    )
+    invoice_json = result.get("invoice") or {}
+    if invoice_json:
+        print(
+            "PARSED_INVOICE_ITEMS_COUNT:",
+            len(invoice_json.get("items") or []),
+            "ITEMS:",
+            invoice_json.get("items"),
+            flush=True,
+        )
+    fwd_info = result.get("forward") or {}
+    if fwd_info:
+        print(
+            "APPS_SCRIPT_FWD_RES:",
+            fwd_info.get("ok"),
+            fwd_info.get("message"),
+            flush=True,
+        )
+    send_whatsapp_text(sender, result.get("reply") or "تعذرت معالجة الفاتورة.")
+
+
+def run_self_diagnostics():
+    """تقرير فحص سريع لحالة الشيت والمفاتيح وويب هوك الفواتير."""
+    report = ["🔍 *تقرير الفحص الذاتي للنظام (بوت واتساب):*"]
+    if not SHEET_CSV_URL:
+        report.append("❌ *جدول المخزون (Sheets):* رابط SHEET_CSV_URL غير مضبوط.")
+    else:
+        refresh_inventory_cache(force=True)
+        count = len(INVENTORY_CACHE.get("items") or [])
+        updated_at = INVENTORY_CACHE.get("updated_at") or 0
+        if count:
+            updated_str = (
+                time.strftime("%Y-%m-%d %H:%M", time.localtime(updated_at))
+                if updated_at
+                else "غير معروف"
+            )
+            report.append(
+                f"✅ *جدول المخزون (Sheets):* متصل ({count} صنف مسجل — "
+                f"آخر تحديث: {updated_str})."
+            )
+        else:
+            report.append(
+                "⚠️ *جدول المخزون (Sheets):* تم الاتصال لكن لم تُقرأ أصناف؛ راجع الرابط والتبويب."
+            )
+
+    report.append(
+        "✅ *محرك Groq:* المفتاح مضبوط."
+        if GROQ_API_KEY
+        else "❌ *محرك Groq:* المفتاح غير مسجل."
+    )
+    report.append(
+        "✅ *محرك Gemini:* المفتاح مضبوط."
+        if GEMINI_API_KEY
+        else "❌ *محرك Gemini:* المفتاح غير مسجل."
+    )
+
+    if ORDER_WEBHOOK_URL:
+        health = check_webhook_health(ORDER_WEBHOOK_URL)
+        if health.get("ok"):
+            report.append(f"✅ *ويب هوك الشيت (ORDER_WEBHOOK_URL):* {health.get('message')}")
+        else:
+            report.append(
+                f"❌ *ويب هوك الشيت (ORDER_WEBHOOK_URL):* {str(health.get('message'))[:140]}"
+            )
+    else:
+        report.append("❌ *ويب هوك الشيت (ORDER_WEBHOOK_URL):* غير مضبوط.")
+
+    report.append(f"📱 *رقم المدير المعتمد:* {ADMIN_PHONE or 'غير محدد'}")
+    return "\n".join(report)
+
+
+def handle_diagnostics_async(sender):
+    send_whatsapp_text(sender, run_self_diagnostics())
+
 @app.route("/", methods=["GET"])
 def home():
     return "Al-Hamd Souq Alzina WhatsApp Bot is running.", 200
@@ -252,15 +403,51 @@ def receive_webhook():
                     sender = msg.get("from")
                     msg_type = msg.get("type")
                     if msg_type == "text":
-                        text = msg.get("text", {}).get("body", "").strip()
-                        if text:
-                            threading.Thread(target=handle_message_async, args=(sender, text, None), daemon=True).start()
+                        text = (msg.get("text", {}) or {}).get("body", "").strip()
+                        if not text:
+                            continue
+                        is_admin = (
+                            bool(ADMIN_PHONE)
+                            and normalize_msisdn(sender) == normalize_msisdn(ADMIN_PHONE)
+                        )
+                        if is_admin and normalize_arabic(text) in ("/فحص", "فحص", "تقرير الفحص"):
+                            threading.Thread(
+                                target=handle_diagnostics_async,
+                                args=(sender,),
+                                daemon=True,
+                            ).start()
+                        else:
+                            threading.Thread(
+                                target=handle_message_async,
+                                args=(sender, text, None),
+                                daemon=True,
+                            ).start()
                     elif msg_type == "image":
-                        img_obj = msg.get("image", {})
+                        img_obj = msg.get("image") or {}
                         media_id = img_obj.get("id")
-                        caption = img_obj.get("caption", "").strip() or "افحص هذه الصورة: ما نوع السمكة أو المشكلة الظاهرة وما النصيحة المناسبة؟"
-                        if media_id:
-                            threading.Thread(target=handle_message_async, args=(sender, caption, media_id), daemon=True).start()
+                        raw_caption = (img_obj.get("caption") or "").strip()
+                        if not media_id:
+                            continue
+                        is_admin = (
+                            bool(ADMIN_PHONE)
+                            and normalize_msisdn(sender) == normalize_msisdn(ADMIN_PHONE)
+                        )
+                        if is_admin and not normalize_arabic(raw_caption).startswith("تشخيص"):
+                            threading.Thread(
+                                target=handle_invoice_async,
+                                args=(sender, media_id),
+                                daemon=True,
+                            ).start()
+                        else:
+                            caption = (
+                                raw_caption
+                                or "افحص هذه الصورة: ما نوع السمكة أو المشكلة الظاهرة وما النصيحة المناسبة؟"
+                            )
+                            threading.Thread(
+                                target=handle_message_async,
+                                args=(sender, caption, media_id),
+                                daemon=True,
+                            ).start()
     except Exception as e:
         print("Webhook error:", e)
     return jsonify({"status": "ok"}), 200
