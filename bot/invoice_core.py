@@ -305,14 +305,21 @@ def check_webhook_health(webhook_url, timeout=8):
     except Exception:
         parsed = None
 
-    if isinstance(parsed, dict) and parsed.get("status") == "success":
-        service = parsed.get("service") or "Apps Script"
-        return {
-            "ok": True,
-            "message": f"Webhook يستجيب بنجاح ({service}).",
-            "raw": body,
-        }
     if isinstance(parsed, dict):
+        if parsed.get("status") == "success" or parsed.get("ok") is True:
+            service = parsed.get("service") or "Apps Script"
+            if parsed.get("status") == "success":
+                message = f"Webhook يستجيب بنجاح ({service})."
+            else:
+                message = (
+                    "Webhook يستجيب بنجاح (رد عام ok=true) — "
+                    "تأكد من دعم purchase_invoice باختبار POST."
+                )
+            return {
+                "ok": True,
+                "message": message,
+                "raw": body,
+            }
         return {
             "ok": False,
             "message": parsed.get("message") or body[:160],

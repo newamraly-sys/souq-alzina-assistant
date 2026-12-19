@@ -632,16 +632,26 @@ def run_self_diagnostics():
 
     # 3. فحص Gemini
     if gemini_client:
-        try:
-            gemini_model = TEXT_FALLBACK_MODELS[0] if globals().get("TEXT_FALLBACK_MODELS") else "gemini-3.8-flash"
-            gemini_client.models.generate_content(
-                model=gemini_model,
-                contents="ping",
-                config=types.GenerateContentConfig(max_output_tokens=5)
+        gemini_models = globals().get("TEXT_FALLBACK_MODELS") or ["gemini-3.8-flash"]
+        gemini_ok_model = None
+        gemini_last_err = ""
+        for gemini_model in gemini_models:
+            try:
+                gemini_client.models.generate_content(
+                    model=gemini_model,
+                    contents="ping",
+                    config=types.GenerateContentConfig(max_output_tokens=5)
+                )
+                gemini_ok_model = gemini_model
+                break
+            except Exception as e:
+                gemini_last_err = str(e)
+        if gemini_ok_model:
+            report.append(f"✅ *محرك Gemini المجاني:* يعمل بنجاح ({gemini_ok_model}).")
+        else:
+            report.append(
+                f"⚠️ *محرك Gemini المجاني:* تعثر مؤقتاً ({gemini_last_err[:60]})."
             )
-            report.append(f"✅ *محرك Gemini المجاني:* يعمل بنجاح ({gemini_model}).")
-        except Exception as e:
-            report.append(f"⚠️ *محرك Gemini المجاني:* تعثر ({str(e)[:50]}).")
     else:
         report.append("❌ *محرك Gemini:* المفتاح غير مسجل.")
 

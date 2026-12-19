@@ -206,8 +206,8 @@ if (piBody && piBody.type === 'purchase_invoice') {
    - **Execute as:** Me
    - **Who has access:** **Anyone**
 5. انسخ رابط `/exec` وضعه في `ORDER_WEBHOOK_URL` في:
-   - Vercel (بوت `bot/api/index.py`) — **إلزامي لاستقبال الفواتير** لأن `whatsapp_bot.py` لا يعالج الفواتير.
-   - Render (`whatsapp_bot.py`) إن كنت تستخدمه.
+   - Vercel (بوت `bot/api/index.py`) — إلزامي لاستقبال الفواتير.
+   - Render (`whatsapp_bot.py`) — إلزامي أيضاً لأن البوتين يعالجان الفواتير الآن.
    - `.streamlit/secrets.toml` أو متغيرات بيئة Streamlit (`app.py`).
 6. أعد نشر Vercel / Render / Streamlit بعد تغيير المتغير.
 
@@ -220,6 +220,8 @@ if (piBody && piBody.type === 'purchase_invoice') {
 ```json
 {"status":"success","service":"souq-alzina-purchase-invoices","message":"Webhook يعمل بشكل صحيح."}
 ```
+
+> ملاحظة: إذا استخدمت **الخيار الأول (الدمج مع سكربت موجود)** فقد يرجع `doGet` القديم رداً مثل `{"ok":true,"items":[]}` بدلاً من شكل سكربت الفواتير. هذا طبيعي ولا يعني فشل الفواتير؛ الاختبار الحاسم هو **POST** لطلب `purchase_invoice` أدناه. البوت يعتبر `ok=true` استجابة صحة ناجحة مع تنبيه لاختبار POST.
 
 ### 2) اختبار فاتورة بدون صورة (POST)
 
