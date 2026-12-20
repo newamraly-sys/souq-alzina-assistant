@@ -22,19 +22,31 @@ from shared_core import (  # noqa: E402
     DEFAULT_SHOP_WHATSAPP,
     EGYPT_TZ,
     build_food_reply,
+    build_live_bird_reply,
     build_live_fish_reply,
+    build_no_sale_animal_reply,
     format_inventory_text,
     format_price,
     get_egypt_today,
     is_food_query_intent,
+    is_live_bird_intent,
     is_live_fish_intent,
-    load_reference_docs,
+    is_no_sale_animal_intent,
     normalize_arabic,
     normalize_msisdn,
     parse_inventory_csv,
     prioritize_live_fish,
-    select_knowledge,
     verify_meta_signature,
+)
+from knowledge_engine import build_knowledge_prompt  # noqa: E402
+from assistant_policy import (  # noqa: E402
+    build_system_prompt as build_policy_system_prompt,
+    sanitize_reply_prices,
+)
+from conversation_store import (  # noqa: E402
+    clean_history,
+    get_conversation_store,
+    make_chat_key,
 )
 import invoice_core  # noqa: E402
 from invoice_core import (  # noqa: E402
@@ -84,9 +96,10 @@ INVENTORY_CACHE = {"ts": 0, "text": "", "items": [], "raw_csv": "", "updated_at"
 WORKING_GROQ_MODEL = None
 
 # ==========================================
-# 2. تحميل المراجع العلمية المحلية (References)
+# 2. قاعدة المعرفة المعتمدة
 # ==========================================
-DOCS_DICT = load_reference_docs()
+# تُحمَّل ديناميكياً عبر knowledge_engine من bot/knowledge/manifest.json
+# (لا تُقرأ ملفات TXT قديمة من الجذر).
 
 # اسم مختصر مستخدم في دوال المطابقة
 _norm_ar_text = normalize_arabic
@@ -164,6 +177,21 @@ def get_compact_catalog_for_prompt(max_chars=60000):
         used_chars += len(line) + 1
     return "\n".join(entries)
 
+def get_direct_guard_reply(prompt, items):
+    """ردود مباشرة مدققة من الشيت (الأسماك/الطيور الحية، الطعام، الحيوانات غير المباعة حية)."""
+    if not prompt:
+        return None
+    if is_live_fish_intent(prompt):
+        return build_live_fish_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+    if is_live_bird_intent(prompt):
+        return build_live_bird_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+    if is_food_query_intent(prompt):
+        return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+    if is_no_sale_animal_intent(prompt):
+        return build_no_sale_animal_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+    return None
+
+
 def search_catalog_fallback(prompt):
     """رد مباشر مدقق من المخزون للأسماك الحية وللأسعار/التوفر، وخط دفاع عند تعطل المحركات"""
     refresh_inventory_cache()
@@ -173,13 +201,9 @@ def search_catalog_fallback(prompt):
     if not p_norm:
         return None
 
-    # حارس الأسماك الحية: رد حاسم مباشر من الشيت بأي صياغة أو اسم نوع.
-    if is_live_fish_intent(prompt):
-        return build_live_fish_reply(items, MAIN_SHOP_WHATSAPP, prompt)
-
-    # حارس أسئلة الطعام: لا يعرض إلا طعام نوع الحيوان المذكور في السؤال.
-    if is_food_query_intent(prompt):
-        return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+    guard_reply = get_direct_guard_reply(prompt, items)
+    if guard_reply:
+        return guard_reply
 
     p_tokens = {w for w in p_norm.split() if len(w) >= 2}
     scored = []
@@ -265,76 +289,74 @@ def get_active_groq_models(img_bytes=False):
         print("GROQ_LIST_ERROR:", repr(e), flush=True)
         return fallback_vision if img_bytes else fallback_text
 
-def select_relevant_knowledge(user_query, max_chars=3000):
-    return select_knowledge(DOCS_DICT, user_query, max_chars=max_chars)
+def select_relevant_knowledge(user_query, max_chars=4500, history=None):
+    """استرجاع المقاطع الموثوقة من قاعدة المعرفة الجديدة (مع ترويسة المصادر)."""
+    return build_knowledge_prompt(
+        user_query,
+        max_chars=max_chars,
+        max_chunks=5,
+        history=history,
+    )
 
-def build_system_prompt(knowledge_text):
-    refresh_inventory_cache()
-    inv_text = INVENTORY_CACHE.get("text", "")
-    
-    # 1. سحب وتجميع الأسماء البديلة والمرادفات المسجلة في الشيت تلقائياً
-    learned_aliases = []
-    items = INVENTORY_CACHE.get("items", [])
-    for it in items:
-        if it.get("aliases"):
-            learned_aliases.append(f"• الصنف [{it['product']}] يُطلَب أيضاً بـ: ({it['aliases']})")
-    
-    aliases_context = "\n".join(learned_aliases[:45])
 
-    # 2. توجيه الذكاء الاصطناعي للاعتماد على مرادفات وقاموس الشيت
-    return f"""
-قواعد «البيع بالأفكار» والمنفعة والتوجيه:
-- شخّص وضع العميل أولاً (مبتدئ، أو مطوّر/صاحب وضع قائم، أو صاحب استفسار/مشكلة) دون إثقاله بالأسئلة.
-- طمئن المبتدئ ببساطة البداية، وأشعره أنك معه في أي وقت لأي استفسار أو متابعة حتى تنجح تجربته بإذن الله، مع توجيهه للإدارة في الأمور التجارية/الطلبات أو للطبيب البيطري/المختص في الحالات الحرجة.
-- حدّد الأساسيات الكافية للمرحلة الأولى، وطمئنه أن الاكتفاء بها كافٍ تماماً الآن؛ وهذا لا يعني الصدّ عن الزيادة أو التطوير، بل وضّح له الخيارات الطوعية وفوائدها بأمانة إذا رغب في زيادة الكفاءة أو الراحة أو الشكل الآن أو لاحقاً والقرار له.
-- افترض «الصفر المعرفي» واشرح الخطوات والتنبيهات البسيطة بلغة لطيفة وغير منفرة، وقدّم المنفعة الصادقة دون ضغط بيعي.
-- القطط: لا نبيع القطط، ولكن تتوفر قطط للتبني لمن يرغب في رعايتها مع إمكانية الاستفسار عن المتاح حالياً، وتتوفر كافة مستلزماتها بأفضل جودة وسعر.
-- الكلاب: لا نبيع الكلاب حالياً، ولكن تتوفر كافة مستلزماتها بأفضل جودة وسعر.
-أنت المساعد الذكي لمحل «سوق الزينة». مرجعيتك المطلقة الأولى هي جدول بيانات الشيت وقاموس المحل الموضحين أدناه.
+def build_system_prompt(knowledge_text, inventory_text=None, *, has_image=False):
+    """موجّه النظام الموحد من السياسة المشتركة لقناة واتساب."""
+    if inventory_text is None:
+        refresh_inventory_cache()
+        inventory_text = INVENTORY_CACHE.get("text", "")
+    return build_policy_system_prompt(
+        knowledge_text,
+        inventory_text=inventory_text,
+        channel="whatsapp",
+        has_image=has_image,
+        shop_whatsapp=MAIN_SHOP_WHATSAPP,
+    )
 
-قواعد «البيع بالأفكار» والمنفعة والتوجيه:
-- شخّص وضع العميل أولاً (مبتدئ، أو مطوّر/صاحب وضع قائم، أو صاحب استفسار/مشكلة) دون إثقاله بالأسئلة.
-- طمئن المبتدئ ببساطة البداية، وأشعره أنك معه في أي وقت لأي استفسار أو متابعة حتى تنجح تجربته بإذن الله، مع توجيهه للإدارة في الأمور التجارية/الطلبات أو للطبيب البيطري/المختص في الحالات الحرجة.
-- حدّد الأساسيات الكافية للمرحلة الأولى، وطمئنه أن الاكتفاء بها كافٍ تماماً الآن؛ وهذا لا يعني الصدّ عن الزيادة أو التطوير، بل وضّح له الخيارات الطوعية وفوائدها بأمانة إذا رغب في زيادة الكفاءة أو الراحة أو الشكل الآن أو لاحقاً والقرار له.
-- افترض «الصفر المعرفي» واشرح الخطوات والتنبيهات البسيطة بلغة لطيفة وغير منفرة، وقدّم المنفعة الصادقة دون ضغط بيعي.
-- القطط: لا نبيع القطط، ولكن تتوفر قطط للتبني لمن يرغب في رعايتها مع إمكانية الاستفسار عن المتاح حالياً، وتتوفر كافة مستلزماتها بأفضل جودة وسعر.
-- الكلاب: لا نبيع الكلاب حالياً، ولكن تتوفر كافة مستلزماتها بأفضل جودة وسعر.
-- الأسماك الحية: المحل متخصص في بيع أسماك الزينة الحية وفق جدول المخزون والشيت. أي سؤال عن أسماك حية بأي لفظ أو اسم نوع يُجاب من قائمة الأسعار/الشيت. لا تستنتج من قواعد القطط أو الكلاب أن الأسماك غير متاحة، ولا تصرّح أبداً بأن المحل غير متخصص في الأسماك الحية أو لا يوفّرها. إذا لم تظهر الأسماك في قائمة الأسعار أو لم تكن القائمة متاحة، لا تستنتج عدم التوفر؛ وضّح أن التوفر اليومي يتأكد من الإدارة عبر الرابط.
 
-قواعد فهم مصطلحات السوق (المعتمدة بالشيت):
-1. كلمة «دراي» أو «دراي فود»: تعني طعام قطط أو كلاب مجفف فقط، ولا تعني رمل أو تواليت.
-2. كلمة «كنز» أو «ظرف» أو «معلبات»: تعني طعام رطب (ويت فود).
-3. عند سؤال العميل عن طعام حيوان معين (أسماك، قطط، كلاب، طيور...)، اعرض فقط أصناف الطعام المخصصة لهذا النوع بالاعتماد على اسم الصنف والملاحظات والأسماء البديلة، ولا تذكر أطعمة الأنواع الأخرى إطلاقاً. إذا لم يتضح نوع الحيوان فاسأل العميل. استخدم الأسماء البديلة في الشيت (مثل «دراي قطط» = «طعام قطط») لمطابقة طلب العميل بالمنتج الرسمي.
-4. استعن بجدول المرادفات المتعلمة من الشيت أدناه لمعرفة نية العميل عند استخدام أسماء عامية:
-{aliases_context}
+def _sanitize_model_reply(reply_text):
+    """فحص برمجي للأسعار الواردة في رد النموذج ومطابقتها بالمخزون."""
+    text = str(reply_text or "")
+    try:
+        refresh_inventory_cache()
+        return sanitize_reply_prices(text, INVENTORY_CACHE.get("items", [])).text
+    except Exception:
+        return text
 
-القواعد السلوكية:
-- أجب بترحيب لطيف وإيجاز يناسب واتساب مستنداً لقائمة الأسعار الرسمية.
-- إذا سأل العميل عن صنف مستخدماً اسماً عامياً أو بديلاً، طابقه مع المنتج الرسمي واعرض سعره وحالته.
-- إذا لم يتوفر الصنف، اقترح أقرب بديل متوفر، ثم أرفق رابط إدارة المحل: https://wa.me/{MAIN_SHOP_WHATSAPP}
 
---- قائمة المخزون والأسعار الحية من الشيت ---
-{inv_text}
+def _groq_history_messages(history):
+    messages = []
+    for item in clean_history(history, limit=10, max_chars=800):
+        messages.append({
+            "role": "assistant" if item["role"] == "assistant" else "user",
+            "content": item["content"],
+        })
+    return messages
 
---- مراجع علمية استرشادية ---
-{knowledge_text}
-"""
 
-def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
+def _gemini_history_contents(history):
+    contents = []
+    for item in clean_history(history, limit=10, max_chars=800):
+        role = "model" if item["role"] == "assistant" else "user"
+        contents.append(
+            types.Content(
+                role=role,
+                parts=[types.Part.from_text(text=item["content"])],
+            )
+        )
+    return contents
+
+
+def generate_ai_reply(prompt, img_bytes=None, img_mime=None, history=None):
     global WORKING_GROQ_MODEL
 
-    # إجابة مباشرة ومدققة للأسماك الحية، وللطعام حسب نوع الحيوان، وللأسعار/التوفر عند سؤال مباشر عن المخزون؛
-    # لا يعتمد الرد عليها على تفسير النموذج، ولا تُختطف بها أسئلة الرعاية/الأمراض/الصور.
+    # إجابات مباشرة مدققة من الشيت (الأسماك/الطيور الحية، الطعام، الحيوانات غير المباعة حية،
+    # والأسعار/التوفر عند سؤال مباشر عن المخزون)؛ لا تعتمد على تفسير النموذج.
     if not img_bytes:
-        if is_food_query_intent(prompt):
-            refresh_inventory_cache()
-            return build_food_reply(
-                INVENTORY_CACHE.get("items", []),
-                MAIN_SHOP_WHATSAPP,
-                prompt,
-            )
+        refresh_inventory_cache()
+        guard_reply = get_direct_guard_reply(prompt, INVENTORY_CACHE.get("items", []))
+        if guard_reply:
+            return guard_reply
         p_norm = _norm_ar_text(prompt)
-        is_fish_question = is_live_fish_intent(prompt)
         is_catalog_question = any(
             term in p_norm
             for term in (
@@ -350,17 +372,22 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
                 "تسريب", "بيصوت", "بتنقط", "مبيفتحش", "تنظيف",
             )
         )
-        if is_fish_question or is_catalog_question:
+        if is_catalog_question:
             fallback_catalog = search_catalog_fallback(prompt)
             if fallback_catalog:
                 return fallback_catalog
 
-    kb = select_relevant_knowledge(prompt + (" صورة تشخيص" if img_bytes else ""), max_chars=3500)
-    sys_prompt = build_system_prompt(kb)
+    kb_text, _ = select_relevant_knowledge(
+        prompt + (" صورة تشخيص" if img_bytes else ""),
+        max_chars=4500,
+        history=history,
+    )
+    sys_prompt = build_system_prompt(kb_text, has_image=bool(img_bytes))
 
     # 1. التجربة الأولى: محرك Groq السريع
     if groq_client:
         models = get_active_groq_models(bool(img_bytes))
+        history_msgs = _groq_history_messages(history)
         for m in models:
             try:
                 if img_bytes:
@@ -375,12 +402,13 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
                 else:
                     user_content = prompt
 
+                messages = [{"role": "system", "content": sys_prompt}]
+                messages.extend(history_msgs)
+                messages.append({"role": "user", "content": user_content})
+
                 resp = groq_client.chat.completions.create(
                     model=m,
-                    messages=[
-                        {"role": "system", "content": sys_prompt},
-                        {"role": "user", "content": user_content}
-                    ],
+                    messages=messages,
                     temperature=0.3,
                     max_tokens=800,
                     timeout=5.0
@@ -389,7 +417,9 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
                     if not img_bytes:
                         WORKING_GROQ_MODEL = m
                     print(f"GROQ_SUCCESS: {m}", flush=True)
-                    return resp.choices[0].message.content.strip()
+                    return _sanitize_model_reply(
+                        resp.choices[0].message.content.strip()
+                    )
             except Exception as e:
                 if not img_bytes and WORKING_GROQ_MODEL == m:
                     WORKING_GROQ_MODEL = None
@@ -399,6 +429,7 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
     # 2. خط الدفاع الثاني: محرك Gemini
     if gemini_client:
         candidate_models = VISION_MODELS if img_bytes else TEXT_FALLBACK_MODELS
+        history_contents = _gemini_history_contents(history)
         for m in candidate_models:
             try:
                 parts = [types.Part.from_text(text=prompt)]
@@ -413,14 +444,16 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
                 http_opts = build_gemini_http_options(12, attempts=1)
                 if http_opts is not None:
                     gemini_cfg_kwargs["http_options"] = http_opts
+                contents = list(history_contents)
+                contents.append(types.Content(role="user", parts=parts))
                 resp = gemini_client.models.generate_content(
                     model=m,
-                    contents=[types.Content(role="user", parts=parts)],
+                    contents=contents,
                     config=types.GenerateContentConfig(**gemini_cfg_kwargs)
                 )
                 if resp.text:
                     print(f"GEMINI_SUCCESS: {m}", flush=True)
-                    return resp.text.strip()
+                    return _sanitize_model_reply(resp.text.strip())
             except Exception as e:
                 print(f"GEMINI_FAIL ({m}):", repr(e), flush=True)
                 continue
@@ -431,7 +464,8 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
         return fallback_catalog
 
     # 4. رسالة الطوارئ عند انقطاع الاتصال التام
-    return f"أهلاً بك في محل سوق الزينة 🐠\nيسعدنا تواصلك مع إدارة المحل مباشرة لإفادتك فوراً:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}"
+    return f"أهلاً بك في محل «سوق الزينة» 🐠\nيسعدنا تواصلك مع إدارة المحل مباشرة لإفادتك فوراً:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}"
+
 
 def parse_invoice_image(img_bytes, img_mime="image/jpeg"):
     """توافق خلفي: قراءة الفاتورة عبر وحدة invoice_core المشتركة."""
@@ -576,6 +610,25 @@ def log_question_to_sheet(question_text, has_image=False):
             resp.read()
     except Exception as e:
         print("LOG_QUESTION_ERROR:", repr(e), flush=True)
+def _load_whatsapp_history(sender, channel="whatsapp_vercel"):
+    """قراءة آخر 10 رسائل للمحادثة من Upstash (أو البديل المؤقت) دون كشف أي مفاتيح."""
+    try:
+        store = get_conversation_store()
+        chat_key = make_chat_key(channel, sender)
+        return store, chat_key, store.get_history(chat_key, limit=10)
+    except Exception:
+        return None, "", []
+
+
+def _save_whatsapp_exchange(store, chat_key, user_text, assistant_text):
+    if store is None or not chat_key:
+        return
+    try:
+        store.append_exchange(chat_key, user_text, assistant_text)
+    except Exception:
+        pass
+
+
 def run_self_diagnostics():
     """فحص شامل وسريع لحالة المحركات والشيت"""
     report = ["🔍 *تقرير الفحص الذاتي للنظام (100% Free):*"]
@@ -668,6 +721,25 @@ def run_self_diagnostics():
     else:
         report.append("❌ *ويب هوك الشيت (ORDER_WEBHOOK_URL):* غير مضبوط.")
 
+    # 5. فحص ذاكرة المحادثة (Upstash Redis اختياري)
+    try:
+        store_state = get_conversation_store().ping()
+        if store_state.get("ok"):
+            if store_state.get("backend") == "upstash":
+                report.append("✅ *ذاكرة المحادثة (Upstash Redis):* متصلة وتعمل.")
+            else:
+                report.append(
+                    "✅ *ذاكرة المحادثة:* بديل مؤقت في الذاكرة "
+                    "(مفاتيح Upstash غير مضبوطة)."
+                )
+        else:
+            report.append(
+                "⚠️ *ذاكرة المحادثة (Upstash Redis):* تعذر الفحص "
+                f"({str(store_state.get('message') or 'خطأ')[:60]})."
+            )
+    except Exception as e:
+        report.append(f"⚠️ *ذاكرة المحادثة:* تعذر الفحص ({type(e).__name__}).")
+
     admin_num = globals().get("ADMIN_PHONE") or "غير محدد"
     report.append(f"\n📱 *رقم المدير المعتمد:* {admin_num}")
     if not globals().get("ADMIN_PHONE"):
@@ -736,8 +808,10 @@ def catch_all(path):
                         if _norm_ar_text(text) in ("/فحص", "فحص", "تقرير الفحص"):
                             if not is_admin:
                                 # تعامل معها كرسالة عادية لغير المدير دون إظهار بيانات الفحص
-                                reply = generate_ai_reply(text)
+                                store, chat_key, history = _load_whatsapp_history(sender)
+                                reply = generate_ai_reply(text, history=history)
                                 send_whatsapp_text(sender, reply)
+                                _save_whatsapp_exchange(store, chat_key, text, reply)
                                 log_question_to_sheet(text, has_image=False)
                                 continue
                             diag_report = run_self_diagnostics()
@@ -745,8 +819,10 @@ def catch_all(path):
                             continue
 
                         # رد الذكاء الاصطناعي مع خط الأمان
-                        reply = generate_ai_reply(text)
+                        store, chat_key, history = _load_whatsapp_history(sender)
+                        reply = generate_ai_reply(text, history=history)
                         send_whatsapp_text(sender, reply)
+                        _save_whatsapp_exchange(store, chat_key, text, reply)
                         log_question_to_sheet(text, has_image=False)
 
                     # 2. معالجة الصور (فواتير المدير أو تشخيص العميل)
@@ -824,8 +900,15 @@ def catch_all(path):
                                 caption
                                 or "افحص هذه الصورة: ما المشكلة أو نوع السمكة الظاهرة وما النصيحة السريعة؟"
                             )
-                            reply = generate_ai_reply(diag_prompt, img_bytes, img_mime)
+                            store, chat_key, history = _load_whatsapp_history(sender)
+                            reply = generate_ai_reply(
+                                diag_prompt,
+                                img_bytes,
+                                img_mime,
+                                history=history,
+                            )
                             send_whatsapp_text(sender, reply)
+                            _save_whatsapp_exchange(store, chat_key, diag_prompt, reply)
                             log_question_to_sheet(diag_prompt, has_image=True)
 
     except Exception as e:

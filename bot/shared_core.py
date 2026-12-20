@@ -938,6 +938,8 @@ LIVE_FISH_NON_SALE_TERMS = tuple(
         "دواء", "علاجات", "مضاد حيوي", "جرعه", "اعراض", "رعايه",
         "اعتن", "اهتم", "كيف", "ازاي", "طريقه", "خطوات", "مبتدئ",
         "مبتدئين", "اختيار", "اختار",
+        # أعراض ظاهرة في الجسم (خرم الرأس/الأنف، إلخ)
+        "خرم", "ثقب", "ثقوب", "انف", "راس", "عيان", "عيانه",
         # توافق
         "توافق", "يتعايش", "يعيش", "تعيش", "بتعيش", "مع بعض", "في نفس الحوض",
         "يضرب", "شراسه", "ينفع مع", "بتموت", "تموت",
@@ -1392,6 +1394,247 @@ def build_food_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
             f"— الحالة: *{it.get('status') or 'متوفر'}*"
         )
     lines.append(f"\nللحجز والاستفسار المباشر:\n{link}")
+    return "\n".join(lines)
+
+
+# ==========================================
+# حارس الطيور الحية (بيع طيور الزينة الحية من الشيت)
+# ==========================================
+
+def is_live_bird_category(category):
+    """هل هذا القسم يعني طيور زينة حية (مثل: طيور زينة حية)؟"""
+    c = normalize_arabic(str(category or "")).strip()
+    if not c or is_food_category(category):
+        return False
+    non_live_terms = (
+        "لوازم", "معدات", "ادوات", "مستلزمات", "اكسسوارات", "نظافه", "عنايه",
+        "علاج", "رمل", "نبات", "قفص", "اقفاص", "بيض", "اعشاش",
+    )
+    if any(term in c for term in non_live_terms):
+        return False
+    return any(term in c for term in ("طيور", "طير"))
+
+
+def is_live_bird_item(item):
+    """هل هذا السجل صنف طيور زينة حية متوفر في المخزون؟"""
+    if not isinstance(item, dict):
+        return False
+    if not item.get("available"):
+        return False
+    return is_live_bird_category(item.get("category", ""))
+
+
+def collect_live_birds(items):
+    """استخراج طيور الزينة الحية المتوفرة من قائمة المخزون."""
+    return [it for it in (items or []) if is_live_bird_item(it)]
+
+
+LIVE_BIRD_SPECIES_TERMS = tuple(
+    normalize_arabic(term)
+    for term in (
+        "بادجي", "بدجي", "كوكتيل", "كناري", "ببغاء", "بغبغان", "دره",
+        "روز", "فيشر", "حب مجنون", "زيبرا", "فينش", "عصفور", "عصافير",
+        "حسون", "كروان", "بلبل", "طير", "طائر", "طيور",
+        "bird", "birds", "budgie", "budgerigar", "cockatiel", "canary",
+        "parrot", "parakeet", "lovebird", "finch",
+    )
+)
+
+# ألفاظ تدل على أن السؤال عن رعاية/مرض/تفريخ/غذاء/معدات وليس عن توفر طيور حية للبيع.
+LIVE_BIRD_NON_SALE_TERMS = tuple(
+    normalize_arabic(term)
+    for term in (
+        "مرض", "امراض", "مريض", "مريضه", "علاج", "دواء", "ادويه", "جرعه",
+        "اعراض", "تشخيص", "مش بياكل", "مش بتاكل", "لا ياكل", "لا تاكل",
+        "ما ياكل", "ما تاكل", "بياكل", "بتاكل", "ياكل", "تاكل",
+        "فقدان الشهيه", "رفض الاكل", "قيء", "ترجيع", "اسهال", "امساك",
+        "تساقط", "تساقط الريش", "ريش", "تنفس", "عطس", "عطاس", "كحه",
+        "كحة", "برد", "تزاوج", "تفريخ", "بيض", "عش", "اعشاش", "حضانه",
+        "قفص", "اقفاص", "نظافه", "تنظيف", "استحمام", "حمام", "ماء",
+        "مياه", "ميه", "شرب", "كيف", "ازاي", "طريقه", "رعايه", "اعتني",
+        "اعتناء", "تربيه", "مبتدئ", "ينفع", "يوضع", "حراره", "درجه",
+        "اضاءه", "اضاء", "ضوء", "شمس", "نوم", "صوت", "كلام", "تعليم",
+        "تدريب", "يفهم", "خوف", "وحده", "وحيد", "مساحه", "حجم", "مقاس",
+        "خشب", "بلاستيك", "سلك", "اكل", "طعام", "اطعمه", "غذاء", "علف",
+        "دراي", "بذور", "فيتامين", "كالسيوم", "حبار", "سيبيا", "وجبه",
+        "مطهر", "تطعيم", "تحصين", "خرم", "ثقب", "انف", "منقار", "عيان", "عيانه",
+    )
+)
+
+
+def _bird_item_match_forms(item):
+    text = " ".join(
+        str(item.get(key) or "")
+        for key in ("product", "aliases", "specs", "notes")
+    )
+    forms = set()
+    for token in normalize_arabic(text).split():
+        if len(token) < 2:
+            continue
+        forms.update(token_forms(token))
+    return forms
+
+
+def is_live_bird_intent(text):
+    """كشف أسئلة توفر/بيع طيور الزينة الحية دون أسئلة الرعاية أو الطعام أو المعدات."""
+    norm = normalize_arabic(text or "")
+    if not norm:
+        return False
+
+    token_forms_set = _arabic_token_forms(norm)
+    bird_signal = (
+        any(term in norm for term in ("طير", "طيور", "bird", "birds"))
+        or bool(token_forms_set & set(LIVE_BIRD_SPECIES_TERMS))
+    )
+    if not bird_signal:
+        return False
+
+    if _norm_text_has_term(norm, LIVE_BIRD_NON_SALE_TERMS):
+        return False
+    if is_food_query_intent(text):
+        return False
+    return True
+
+
+def build_live_bird_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
+    """بناء رد حاسم عن طيور الزينة الحية من المخزون دون أي نفي للبيع."""
+    items = items or []
+    link = _shop_whatsapp_link(shop_url)
+    live = collect_live_birds(items)
+
+    if not live:
+        if not items:
+            return (
+                "أهلاً بك في محل «سوق الزينة» 🦜\n"
+                "المحل متخصص في بيع طيور الزينة الحية، لكن قائمة المخزون والأسعار "
+                "غير متاحة الآن للتأكد من المتوفر اليوم.\n"
+                "يمكنك التأكد فوراً من التوفر الحالي عبر الإدارة:\n"
+                f"{link}"
+            )
+        return (
+            "أهلاً بك في محل «سوق الزينة» 🦜\n"
+            "المحل متخصص في بيع طيور الزينة الحية، ولا توجد حالياً أصناف طيور حية "
+            "مسجلة بحالة «متوفر» في جدول المخزون.\n"
+            "توقف الجدول لا يعني عدم بيع الطيور، والتوفر يتغير يومياً؛ "
+            "يمكنك تأكيد المتاح الآن عبر الإدارة:\n"
+            f"{link}"
+        )
+
+    query_forms = _fish_query_forms(query)
+    matched = []
+    if query_forms:
+        for it in live:
+            if query_forms & _bird_item_match_forms(it):
+                matched.append(it)
+
+    if matched:
+        lines = [
+            "أهلاً بك في محل «سوق الزينة» 🦜\n"
+            "طيور الزينة الحية المتوفرة المطابقة لطلبك:"
+        ]
+        shown = matched
+    elif query_forms:
+        lines = [
+            "أهلاً بك في محل «سوق الزينة» 🦜\n"
+            "لم أجد صنفاً مطابقاً تماماً لطلبك ضمن طيور الزينة الحية المتوفرة حالياً، "
+            "وهذه الطيور الحية المتوفرة الآن:"
+        ]
+        shown = live
+    else:
+        lines = [
+            "أهلاً بك في محل «سوق الزينة» 🦜\n"
+            "طيور الزينة الحية المتوفرة حالياً:"
+        ]
+        shown = live
+
+    for item in shown[:50]:
+        product = str(item.get("product") or "").strip() or "طائر زينة"
+        lines.append(
+            f"▫️ *{product}* — السعر: *{format_item_price(item)}* — متوفر"
+        )
+    lines.append(f"\nللحجز والاستفسار المباشر:\n{link}")
+    return "\n".join(lines)
+
+
+# ==========================================
+# حارس الحيوانات غير المباعة حية (قطط للتبني فقط، والكلاب/السلاحف/الأرانب/القوارض لا تُباع)
+# ==========================================
+
+_NO_SALE_ANIMAL_TYPES = frozenset({"cat", "dog", "turtle", "rabbit", "rodent"})
+
+_NO_SALE_ANIMAL_CUE_FORMS = frozenset(
+    form
+    for term in (
+        "للبيع", "بيع", "تبيع", "بتبيع", "تبيعوا", "بتبيعوا",
+        "تبيعون", "بتبيعون", "نبيع", "بنبيع", "شراء", "اشتري",
+        "سعر", "اسعار", "بكام", "بكم", "ثمن",
+        "متوفر", "متوفره", "متاح", "موجود", "توفر",
+        "عندكم", "عندك", "للتبني", "لتبني", "التبني", "تبني",
+        "adopt", "adoption", "buy", "sale", "sell", "price",
+    )
+    for form in token_forms(term)
+)
+
+_NO_SALE_ANIMAL_EXCLUDE_TERMS = tuple(
+    normalize_arabic(term)
+    for term in (
+        "مش بياكل", "مش بتاكل", "لا ياكل", "لا تاكل", "ما ياكل", "ما تاكل",
+        "بياكل", "بتاكل", "ياكل", "تاكل", "فقدان الشهيه", "امتناع",
+        "علاج", "مرض", "امراض", "مريض", "اعراض", "تشخيص", "تسمم", "سميه",
+        "اسهال", "قيء", "ترجيع", "امساك",
+        "طعام", "اطعمه", "غذاء", "علف", "دراي", "رمل", "ليتر بوكس",
+        "تطعيم", "تطعيمات", "مطاعيم", "تحصين", "مطهر",
+        "رعايه", "اعتني", "اعتناء", "تربيه", "كيف", "ازاي", "طريقه",
+        "خطوات", "نصائح", "معلومات", "صور", "صوره",
+        "حكه", "براغيث", "قراد", "ديدان", "بول", "تبول", "اسنان",
+        "تسوس", "حوامل", "ولاده", "رضاعه", "يسخن", "الشياع",
+        "تعيش", "يعيش", "بتعيش", "بيعيش", "بتخاف", "بيخاف",
+        "بتحب", "بيحب", "بتشرب", "بيشرب", "بتنام", "بينام", "بتلعب", "بيلعب",
+        "درجه", "حراره", "تسريب", "صوت", "عمر", "سنه", "سن", "وزن", "حجم",
+    )
+)
+
+
+def is_no_sale_animal_intent(text):
+    """كشف أسئلة بيع/تبني القطط أو بيع الكلاب/السلاحف/الأرانب/القوارض."""
+    norm = normalize_arabic(text or "")
+    if not norm:
+        return False
+    types = detect_animal_types(norm) & _NO_SALE_ANIMAL_TYPES
+    if not types:
+        return False
+    if is_food_query_intent(text):
+        return False
+    forms = _arabic_token_forms(norm)
+    if not (forms & _NO_SALE_ANIMAL_CUE_FORMS):
+        return False
+    if _norm_text_has_term(norm, _NO_SALE_ANIMAL_EXCLUDE_TERMS):
+        return False
+    return True
+
+
+def build_no_sale_animal_reply(items=None, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
+    """رد موحد يوضح سياسة البيع الحي: القطط للتبني فقط وبقية الأنواع لا تُباع حية."""
+    link = _shop_whatsapp_link(shop_url)
+    types = detect_animal_types(query or "")
+    lines = [
+        "أهلاً بك في محل «سوق الزينة»",
+        "- البيع الحي في المحل مقتصر على أسماك الزينة وطيور الزينة حسب قائمة المخزون.",
+    ]
+    if "cat" in types:
+        lines.append(
+            "- *القطط:* للتبني فقط وليست للبيع؛ التبني يكون مع الرعاية الكاملة "
+            "للحيوان، وتوفر القطط للتبني وشروطه تؤكدهما الإدارة."
+        )
+    others = [t for t in ("dog", "turtle", "rabbit", "rodent") if t in types]
+    if others:
+        labels = "، ".join(ANIMAL_TYPE_LABELS[t] for t in others)
+        lines.append(
+            f"- *{labels}:* لا تُباع حية في المحل؛ نوفر معلومات الرعاية الكاملة "
+            "مجاناً، ونعرض أطعمة ومستلزمات هذه الأنواع المتوفرة في قائمة المخزون فقط."
+        )
+    lines.append("للتفاصيل أو الاستفسار المباشر:")
+    lines.append(link)
     return "\n".join(lines)
 
 

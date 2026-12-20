@@ -1,0 +1,334 @@
+{
+  "version": 1,
+  "updated_at": "2026-12-20",
+  "review_policy": "مراجعة داخلية منهجية من مصادر موثوقة؛ لا تُنشر أي جرعات دوائية أو بروتوكولات علاجية جازمة. الحالات الحرجة تُحال للطبيب البيطري.",
+  "docs": [
+    {
+      "id": "shop_profile",
+      "file": "shop/01_shop_profile.txt",
+      "title": "بطاقة محل سوق الزينة المعتمدة",
+      "domain": "shop",
+      "tags": ["المحل", "العنوان", "المواعيد", "الشتاء", "الصيف", "الجمعة", "السبت", "الخميس", "التوصيل", "الدليفري", "الشحن", "الاستبدال", "الاسترجاع", "التبني", "القطط", "الكلاب", "الطيور", "الأسماك", "نباتات الزينة", "العنوان", "شارع أحمد عرابي", "شبين الكوم", "المنوفية", "سياسات البيع"],
+      "review_status": "approved",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "بطاقة المحل الرسمية المؤكدة من الإدارة", "org": "إدارة محل سوق الزينة", "url": ""}
+      ]
+    },
+    {
+      "id": "fish_care_foundations",
+      "file": "fish/01_fish_care_foundations.txt",
+      "title": "أساسيات رعاية أسماك الزينة وتأسيس الحوض",
+      "domain": "fish",
+      "tags": ["أسماك", "حوض", "تأسيس", "دورة", "نتروجين", "أمونيا", "نيتريت", "نترات", "كلور", "تأقلم", "صيانة", "تغيير ماء", "حوض جديد", "مبتدئ", "حجم الحوض", "سعة", "سخان", "درجة حرارة", "فلتر", "حجر صحي"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "FishBase — Species and husbandry reference", "org": "FishBase", "url": "https://www.fishbase.se"},
+        {"title": "The Merck Veterinary Manual — Aquatic Animals", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"},
+        {"title": "Seriously Fish — Species care profiles", "org": "Seriously Fish", "url": "https://www.seriouslyfish.com"}
+      ]
+    },
+    {
+      "id": "fish_species_compatibility",
+      "file": "fish/02_species_compatibility.txt",
+      "title": "دليل توافق ورعاية أشهر أسماك الزينة",
+      "domain": "fish",
+      "tags": ["توافق", "أنجل", "جوبي", "مولي", "بلاتي", "سوردتيل", "فايتر", "بيتا", "جولدن فيش", "كوي", "نيون تترا", "تترا", "كوريدوراس", "بليكو", "أوتوسينكلس", "جورامي", "ديسكس", "سيكلد أفريقي", "أوسكار", "تايجر بارب", "شارك", "راسبورا", "زيبرا دانيو", "حوض جماعي", "رفقاء الحوض", "سمكة عدوانية", "باردة", "استوائية"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "FishBase — Species profiles", "org": "FishBase", "url": "https://www.fishbase.se"},
+        {"title": "Seriously Fish — Species care profiles", "org": "Seriously Fish", "url": "https://www.seriouslyfish.com"}
+      ]
+    },
+    {
+      "id": "fish_health_triage",
+      "file": "fish/03_fish_health_triage.txt",
+      "title": "أعراض أمراض الأسماك والفرز الصحي الآمن",
+      "domain": "fish",
+      "tags": ["مرض", "أعراض", "خمول", "نقط بيضاء", "إيك", "تعفن زعانف", "استسقاء", "فطريات", "مثانة هوائية", "عائمة", "مقلوبة", "لهاث", "خياشيم", "أمونيا", "نيتريت", "حجر صحي", "عزل", "طبيب", "تشخيص", "إسعاف", "نفوق", "مش بياكل", "فقدان الشهية", "عيون", "حراشف", "احمرار", "تعفن الفم"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "The Merck Veterinary Manual — Fish Health", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"},
+        {"title": "Seriously Fish — Health and disease", "org": "Seriously Fish", "url": "https://www.seriouslyfish.com"}
+      ]
+    },
+    {
+      "id": "fish_water_filtration",
+      "file": "fish/04_water_filtration.txt",
+      "title": "كيمياء المياه والفلترة في أحواض الأسماك",
+      "domain": "fish",
+      "tags": ["فلتر", "فلاتر", "ميديا", "سيراميك", "إسفنج", "فحم نشط", "دورة نيتروجينية", "أمونيا", "نيتريت", "نترات", "pH", "حموضة", "عسر", "GH", "KH", "كلور", "كلورامين", "مزيل كلور", "نظافة الفلتر", "تغيير الماء", "مياه عكرة", "رائحة", "تهوية", "أكسجين", "سخان", "ملح الأحواض"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "The Merck Veterinary Manual — Water Quality in Aquariums", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"},
+        {"title": "UF/IFAS Extension — Aquaculture and water quality publications", "org": "University of Florida IFAS Extension", "url": "https://edis.ifas.ufl.edu"},
+        {"title": "Seriously Fish — Water chemistry and filtration", "org": "Seriously Fish", "url": "https://www.seriouslyfish.com"}
+      ]
+    },
+    {
+      "id": "fish_nutrition_breeding",
+      "file": "fish/05_nutrition_breeding.txt",
+      "title": "تغذية الأسماك وتفريخ الأنواع الشائعة",
+      "domain": "fish",
+      "tags": ["تغذية", "طعام", "أكل", "إطعام", "صيام", "أرتيميا", "دود", "رقائق", "حبيبات", "أقراص قاعية", "تفريخ", "تكاثر", "ولادة", "بيض", "زريعة", "حاضنة فموية", "جوبي", "فايتر", "أنجل", "سيكلد أفريقي", "حوض تفريخ", "صغار"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "FishBase — Feeding and reproduction reference", "org": "FishBase", "url": "https://www.fishbase.se"},
+        {"title": "Seriously Fish — Feeding and breeding profiles", "org": "Seriously Fish", "url": "https://www.seriouslyfish.com"}
+      ]
+    },
+    {
+      "id": "fish_equipment_emergencies",
+      "file": "fish/06_equipment_emergencies.txt",
+      "title": "معدات الحوض وطوارئ الكهرباء والحرارة",
+      "domain": "fish",
+      "tags": ["سعة الحوض", "لتر", "سخان", "واط", "فلتر", "دورة المياه في الساعة", "انقطاع الكهرباء", "باور بانك", "مضخة هواء", "بطارية", "صيف", "حرارة", "مروحة", "تبريد", "شتاء", "مكعبات ثلج", "طوارئ", "حجر صحي", "ملح الأحواض", "تسريب", "صيانة"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "Seriously Fish — Equipment and emergencies", "org": "Seriously Fish", "url": "https://www.seriouslyfish.com"},
+        {"title": "The Merck Veterinary Manual — Aquatic Animal Management", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"}
+      ]
+    },
+    {
+      "id": "aquatic_plants_algae",
+      "file": "aquatic/01_plants_algae.txt",
+      "title": "النباتات المائية والطحالب في الأحواض المزروعة",
+      "domain": "aquatic",
+      "tags": ["نباتات مائية", "نبات مائي", "حوض مزروع", "أنوبياس", "جافا فيرن", "جافا موس", "فاليسنيريا", "إيلوديا", "سيراتوفيلم", "كريبتوكورين", "أمازون سورد", "إضاءة", "CO2", "أكواسويل", "سماد سائل", "كبسولات جذرية", "طحالب", "طحلب", "طحالب بنية", "طحالب خيطية", "طحالب نقطية", "لحية سوداء", "ماء أخضر", "UV", "تسميد"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "UF/IFAS Extension — Aquatic and invasive plant publications", "org": "University of Florida IFAS Extension", "url": "https://edis.ifas.ufl.edu"},
+        {"title": "Seriously Fish — Aquascaping and plants", "org": "Seriously Fish", "url": "https://www.seriouslyfish.com"}
+      ]
+    },
+    {
+      "id": "aquatic_shrimp_snails",
+      "file": "aquatic/02_shrimp_snails_invertebrates.txt",
+      "title": "جمبري الزينة والقواقع واللافقاريات المائية",
+      "domain": "aquatic",
+      "tags": ["جمبري", "شريمب", "روبيان", "نيوكاريدينا", "ريد تشيري", "أمانو", "قواقع", "حلزون", "نيرايت", "مستري", "قاتل", "انسلاخ", "TDS", "عسر", "نحاس", "كالسيوم", "طحالب", "حوض جمبري", "بيوفيلم"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "Seriously Fish — Shrimp and invertebrate care", "org": "Seriously Fish", "url": "https://www.seriouslyfish.com"},
+        {"title": "FishBase — Invertebrate and species reference", "org": "FishBase", "url": "https://www.fishbase.se"}
+      ]
+    },
+    {
+      "id": "aquatic_marine_reef",
+      "file": "aquatic/03_marine_reef.txt",
+      "title": "أحواض المياه المالحة والشعاب المرجانية",
+      "domain": "aquatic",
+      "tags": ["مالح", "مالحة", "بحري", "شعاب", "مرجان", "مرجانية", "ريف", "سامب", "سكيمر", "ملوحة", "رفراكتوميتر", "RO/DI", "ملح بحري", "نيمو", "مهرج", "تانج", "رويال جراما", "كاردينال", "زواثيد", "مشروم", "زينيا", "جرين ستار", "FOWLR", "reef", "marine", "تعويض التبخر", "كالسيوم", "KH", "مغنيسيوم"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "The Merck Veterinary Manual — Marine Aquarium Management", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"},
+        {"title": "FishBase — Marine species reference", "org": "FishBase", "url": "https://www.fishbase.se"}
+      ]
+    },
+    {
+      "id": "bird_care",
+      "file": "birds/01_bird_care.txt",
+      "title": "رعاية طيور الزينة: البادجي والكوكتيل والكناري والروز",
+      "domain": "birds",
+      "tags": ["طيور", "طيور الزينة", "بادجي", "ببغاء استرالي", "كوكتيل", "كناري", "روز", "فيشر", "حبيس", "عصفور", "قفص", "مجثم", "حبار", "سيبيا", "كالسيوم", "بذور", "حبوب", "خضروات", "تفريخ", "ريش", "نفش الريش", "أبخرة", "تيفال", "معطرات", "بخور", "نوم", "كلام", "روتين", "ماء", "استحمام", "بيض مسلوق"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "The Merck Veterinary Manual — Pet Birds", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"},
+        {"title": "LafeberVet — Avian care and toxicology", "org": "Lafeber Company", "url": "https://lafeber.com/vet"},
+        {"title": "Association of Avian Veterinarians", "org": "AAV", "url": "https://www.aav.org"}
+      ]
+    },
+    {
+      "id": "cat_care",
+      "file": "cats/01_cat_care.txt",
+      "title": "رعاية القطط: الغذاء والليتر والعناية والوقاية",
+      "domain": "cats",
+      "tags": ["قطط", "قطة", "قط", "هرة", "رعاية", "غذاء", "طعام", "دراي", "طعام رطب", "ماء", "ليتر بوكس", "رمل", "تمشيط", "شعر", "شيرازي", "هملايا", "كرات الشعر", "معجون مالت", "استحمام", "تطعيم", "ثلاثي", "رباعي", "سعار", "ديدان", "براغيث", "قراد", "تعقيم", "خصي", "لعب", "خدش", "تبني", "قطط صغيرة", "كيتن"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "The Merck Veterinary Manual — Cats", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"},
+        {"title": "Cornell Feline Health Center", "org": "Cornell University College of Veterinary Medicine", "url": "https://www.vet.cornell.edu/departments-centers-and-institutes/cornell-feline-health-center"},
+        {"title": "American Association of Feline Practitioners", "org": "AAFP", "url": "https://catvets.com"},
+        {"title": "ASPCA Animal Poison Control", "org": "ASPCA", "url": "https://www.aspca.org/pet-care/animal-poison-control"}
+      ]
+    },
+    {
+      "id": "cat_health_emergencies",
+      "file": "cats/02_cat_health_emergencies.txt",
+      "title": "علامات الخطر وطوارئ القطط",
+      "domain": "cats",
+      "tags": ["طوارئ", "مرض", "خطر", "انسداد البول", "عدم التبول", "تردد", "ليتر بوكس", "دم في البول", "مواء", "قيء", "إسهال", "خمول", "امتناع عن الأكل", "تنفس", "فم مفتوح", "تسمم", "بصل", "ثوم", "شوكولاتة", "عنب", "زبيب", "باراسيتامول", "بنادول", "زيوت عطرية", "سامة", "نباتات سامة", "تشنج", "صرع", "سقط", "ولادة متعسرة", "طبيب بيطري", "إسعاف"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "The Merck Veterinary Manual — Emergency Medicine and Toxicology", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"},
+        {"title": "ASPCA Animal Poison Control", "org": "ASPCA", "url": "https://www.aspca.org/pet-care/animal-poison-control"},
+        {"title": "Cornell Feline Health Center — Feline Emergencies", "org": "Cornell University", "url": "https://www.vet.cornell.edu/departments-centers-and-institutes/cornell-feline-health-center"}
+      ]
+    },
+    {
+      "id": "dog_care",
+      "file": "dogs/01_dog_care.txt",
+      "title": "رعاية الكلاب: الغذاء والحركة والعناية والوقاية",
+      "domain": "dogs",
+      "tags": ["كلاب", "كلب", "جرو", "جراء", "رعاية", "غذاء", "طعام", "دراي", "حجم صغير", "متوسط", "كبير", "شرائح", "لحم", "عظام", "ماء", "تمرين", "تمشية", "تدريب", "تطعيم", "سعار", "ديدان", "براغيث", "قراد", "استحمام", "شعر", "تساقط", "أسنان", "أذن", "مخالب", "تعقيم", "خصي", "حمل", "حر", "حرارة"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "The Merck Veterinary Manual — Dogs", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"},
+        {"title": "American Animal Hospital Association — Pet care resources", "org": "AAHA", "url": "https://www.aaha.org"},
+        {"title": "American Veterinary Medical Association", "org": "AVMA", "url": "https://www.avma.org"},
+        {"title": "ASPCA Animal Poison Control", "org": "ASPCA", "url": "https://www.aspca.org/pet-care/animal-poison-control"}
+      ]
+    },
+    {
+      "id": "dog_health_emergencies",
+      "file": "dogs/02_dog_health_emergencies.txt",
+      "title": "علامات الخطر وطوارئ الكلاب",
+      "domain": "dogs",
+      "tags": ["طوارئ", "ضربة شمس", "حرارة", "لهاث", "لثة", "قيء", "إسهال", "دم", "تشنج", "صرع", "انتفاخ", "التواء المعدة", "GDV", "لعاب", "محاولة تقيؤ", "تسمم", "شوكولاتة", "عنب", "زبيب", "بصل", "ثوم", "زيليسيتول", "علكة", "إكسيليتول", "أدوية", "براسيتامول", "إيبوبروفين", "عظم", "اختناق", "نزيف", "طبيب بيطري", "إسعاف"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "The Merck Veterinary Manual — Emergency Medicine and Toxicology", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"},
+        {"title": "ASPCA Animal Poison Control", "org": "ASPCA", "url": "https://www.aspca.org/pet-care/animal-poison-control"},
+        {"title": "American Animal Hospital Association — Emergency care", "org": "AAHA", "url": "https://www.aaha.org"}
+      ]
+    },
+    {
+      "id": "turtle_care",
+      "file": "turtles/01_turtle_care.txt",
+      "title": "رعاية السلاحف المائية والبرمائية",
+      "domain": "turtles",
+      "tags": ["سلحفاة", "سلاحف", "سلحفاة مائية", "ريد إير", "سلحفاة برمائية", "حوض", "يابسة", "باسكينج", "UVB", "إضاءة", "سخان", "فلتر", "كالسيوم", "صدفة", "لين الصدفة", "تعفن الصدفة", "عين", "انتفاخ", "سالمونيلا", "نظافة", "غسل اليدين", "تغذية", "خضروات", "جمبري مجفف", "علف سلاحف", "سبات", "بيات شتوي", "طبيب"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "The Merck Veterinary Manual — Reptiles", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"},
+        {"title": "Association of Reptilian and Amphibian Veterinarians", "org": "ARAV", "url": "https://arav.org"},
+        {"title": "ASPCA Pet Care — Reptiles", "org": "ASPCA", "url": "https://www.aspca.org/pet-care"}
+      ]
+    },
+    {
+      "id": "other_pets_rabbits_rodents",
+      "file": "other_pets/01_rabbits_rodents.txt",
+      "title": "رعاية الأرانب والقوارض الشائعة",
+      "domain": "other_pets",
+      "tags": ["أرانب", "أرنب", "قوارض", "هامستر", "خنزير غينيا", "جربوع", "فأر", "غذاء", "تبن", "حشيش", "خضروات ورقية", "أسنان", "قفص", "نشارة", "ماء", "إسهال", "أسنان طويلة", "إحالة", "طبيب مختص", "حيوانات غريبة", "زواحف", "برمائيات"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "House Rabbit Society — Rabbit care", "org": "House Rabbit Society", "url": "https://rabbits.org"},
+        {"title": "The Merck Veterinary Manual — Rabbits and Rodents", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"},
+        {"title": "ASPCA Pet Care — Small Pets", "org": "ASPCA", "url": "https://www.aspca.org/pet-care"}
+      ]
+    },
+    {
+      "id": "indoor_plants_care",
+      "file": "plants/01_indoor_plants_care.txt",
+      "title": "رعاية نباتات الزينة الداخلية",
+      "domain": "plants",
+      "tags": ["نباتات زينة", "نباتات منزلية", "نبات منزلي", "نبات داخلي", "شقة", "بلكونة", "إضاءة", "ضوء", "ري", "ماء", "تربة", "أصيص", "تصريف", "رطوبة", "تسميد", "سماد", "نباتات الظل", "صبار", "عصاريات", "بوتس", "سانسيفيريا", "زاما", "مونستيرا", "فيكس", "بيس", "أوراق", "اصفرار", "جفاف", "تساقط أوراق", "هيبيستيس", "بوتس", "pothos", "snake plant", "ZZ plant", "monstera"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "Royal Horticultural Society — Houseplants", "org": "RHS", "url": "https://www.rhs.org.uk"},
+        {"title": "Clemson Home & Garden Information Center — Indoor Plants", "org": "Clemson University", "url": "https://hgic.clemson.edu"},
+        {"title": "Missouri Botanical Garden Plant Finder", "org": "Missouri Botanical Garden", "url": "https://www.missouribotanicalgarden.org"}
+      ]
+    },
+    {
+      "id": "indoor_plants_pests_safety",
+      "file": "plants/02_pests_toxicity.txt",
+      "title": "آفات النباتات الداخلية وتكاثرها وسمّيتها للحيوانات",
+      "domain": "plants",
+      "tags": ["آفات", "حشرات", "بق", "بق دقيقي", "عنكبوت أحمر", "تربس", "ذبابة الفاكهة", "ذبابة بيضاء", "من", "تعفن الجذور", "عفن", "اصفرار", "بقع بنية", "تكاثر", "عقل", "تعقيل", "تقسيم", "سمية", "سام", "قطط", "كلاب", "أطفال", "ألوكاسيا", "دي فيننباخيا", "بوتس", "سانسيفيريا", "زاما", "ASPCA", "صبار", "أوراق مهترئة"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "Royal Horticultural Society — Houseplant pests and propagation", "org": "RHS", "url": "https://www.rhs.org.uk"},
+        {"title": "Clemson Home & Garden Information Center — Indoor plant problems", "org": "Clemson University", "url": "https://hgic.clemson.edu"},
+        {"title": "ASPCA Toxic and Non-Toxic Plants", "org": "ASPCA", "url": "https://www.aspca.org/pet-care/animal-poison-control/toxic-and-non-toxic-plants"}
+      ]
+    },
+    {
+      "id": "shared_toxic_exposures",
+      "file": "shared/01_toxic_exposures.txt",
+      "title": "الأطعمة والنباتات السامة لكل نوع حيوان",
+      "domain": "shared",
+      "tags": ["تسمم", "سام", "سامة", "أطعمة ممنوعة", "شوكولاتة", "كافيين", "بصل", "ثوم", "عنب", "زبيب", "أفوكادو", "إكسيليتول", "زيليسيتول", "علكة", "باراسيتامول", "بنادول", "إيبوبروفين", "أدوية بشرية", "حليب", "عظام", "ملح", "سكر", "دهون", "مكسرات", "قطط", "كلاب", "طيور", "أسماك", "سلاحف", "أرانب", "قوارض", "نباتات سامة", "ألوكاسيا", "دي فيننباخيا", "زنبق", "بوتس", "صبار", "جاودي"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "ASPCA People Foods to Avoid Feeding Your Pets", "org": "ASPCA", "url": "https://www.aspca.org/pet-care/animal-poison-control/people-foods-avoid-feeding-your-pets"},
+        {"title": "ASPCA Toxic and Non-Toxic Plants", "org": "ASPCA", "url": "https://www.aspca.org/pet-care/animal-poison-control/toxic-and-non-toxic-plants"},
+        {"title": "The Merck Veterinary Manual — Toxicology", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"}
+      ]
+    },
+    {
+      "id": "shared_zoonoses_hygiene",
+      "file": "shared/02_zoonoses_hygiene.txt",
+      "title": "الأمراض المشتركة والنظافة حول الحيوانات",
+      "domain": "shared",
+      "tags": ["سالمونيلا", "سلاحف", "زواحف", "أمراض مشتركة", "عدوى", "بكتيريا", "فطريات", "حلقة", "قوباء", "سعر", "سعار", "خدش القطط", "حمى خدش القط", "Campylobacter", "بكتيريا الحشرات", "غسل اليدين", "أطفال", "حوامل", "مناعة", "نظافة الحوض", "تطعيم", "الوقاية", "hantavirus", "فأر", "براز", "تنظيف"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "Centers for Disease Control and Prevention — Healthy Pets, Healthy People", "org": "CDC", "url": "https://www.cdc.gov"},
+        {"title": "World Health Organization — Zoonoses", "org": "WHO", "url": "https://www.who.int"},
+        {"title": "The Merck Veterinary Manual — Zoonoses", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"}
+      ]
+    },
+    {
+      "id": "shared_emergency_red_flags",
+      "file": "shared/03_emergency_red_flags.txt",
+      "title": "علامات الخطر الحرجة والإسعاف الأولي الآمن",
+      "domain": "shared",
+      "tags": ["طوارئ", "علامات خطر", "إسعاف", "تنفس", "فم مفتوح", "لهاث", "تشنج", "صرع", "نزيف", "قيء", "إسهال", "خمول", "انقطاع البول", "امتناع عن الأكل", "انتفاخ", "التهاب رئوي", "اختناق", "تسمم", "حرارة", "طبيب بيطري", "عيادة طوارئ", "نقل الحيوان", "سلحفاة", "طير", "قط", "كلب", "سمكة"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "The Merck Veterinary Manual — Emergency Medicine", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"},
+        {"title": "ASPCA Animal Poison Control", "org": "ASPCA", "url": "https://www.aspca.org/pet-care/animal-poison-control"},
+        {"title": "American Animal Hospital Association — Pet emergencies", "org": "AAHA", "url": "https://www.aaha.org"}
+      ]
+    },
+    {
+      "id": "shared_medication_boundaries",
+      "file": "shared/04_medication_boundaries.txt",
+      "title": "حدود السلامة في الأدوية والجرعات والمنتجات العلاجية",
+      "domain": "shared",
+      "tags": ["دواء", "أدوية", "جرعة", "جرعات", "مضاد حيوي", "مضاد طفيليات", "مضاد فطريات", "مطهر", "ملح", "ميثيلين أزرق", "نحاس", "برمنجنات", "أسبرين", "باراسيتامول", "إيبوبروفين", "وصفة", "طبيب بيطري", "صيدلية بيطرية", "تعليمات الملصق", "تداخلات دوائية", "ملازمة", "حساسية", "سمية", "لا تصف دواء", "علاج"],
+      "review_status": "internal_review",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "The Merck Veterinary Manual — Pharmacology and Therapeutics", "org": "Merck & Co.", "url": "https://www.merckvetmanual.com"},
+        {"title": "U.S. Food and Drug Administration — Animal & Veterinary", "org": "FDA", "url": "https://www.fda.gov/animal-veterinary"},
+        {"title": "American Veterinary Medical Association", "org": "AVMA", "url": "https://www.avma.org"}
+      ]
+    },
+    {
+      "id": "honest_sales_policy",
+      "file": "policy/01_honest_sales_policy.txt",
+      "title": "سياسة الخبير الأمين والبيع الأمين في محل سوق الزينة",
+      "domain": "policy",
+      "tags": ["بيع", "شراء", "ترشيح", "منتج", "أرخص", "بديل", "ميزانية", "نصيحة", "استشارة", "عرض", "ضمان", "استبدال", "مقارنة", "أمانة", "بدون شراء", "مبتدئ", "اضافة للسلة", "هل أشتري", "محتاج اشتري", "محتاج إيه", "أجهزة", "ميزة", "عيوب", "ضغط بيعي", "خصم"],
+      "review_status": "approved",
+      "reviewed_at": "2026-12-20",
+      "sources": [
+        {"title": "سياسة الخدمة والبيع الأمين المعتمدة", "org": "إدارة محل سوق الزينة", "url": ""}
+      ]
+    }
+  ]
+}

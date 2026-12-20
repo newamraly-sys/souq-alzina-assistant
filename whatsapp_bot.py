@@ -22,19 +22,31 @@ if str(_BOT_DIR) not in sys.path:
 from shared_core import (  # noqa: E402
     DEFAULT_SHOP_WHATSAPP,
     build_food_reply,
+    build_live_bird_reply,
     build_live_fish_reply,
+    build_no_sale_animal_reply,
     classify_question,
     format_inventory_text,
     get_egypt_today,
     is_food_query_intent,
+    is_live_bird_intent,
     is_live_fish_intent,
-    load_reference_docs,
+    is_no_sale_animal_intent,
     normalize_arabic,
     normalize_msisdn,
     parse_inventory_csv,
     prioritize_live_fish,
-    select_knowledge,
     verify_meta_signature,
+)
+from knowledge_engine import build_knowledge_prompt  # noqa: E402
+from assistant_policy import (  # noqa: E402
+    build_system_prompt as build_policy_system_prompt,
+    sanitize_reply_prices,
+)
+from conversation_store import (  # noqa: E402
+    clean_history,
+    get_conversation_store,
+    make_chat_key,
 )
 from invoice_core import (  # noqa: E402
     build_gemini_http_options,
@@ -66,7 +78,7 @@ INVOICE_VISION_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.
 INVENTORY_TTL_SECONDS = 30
 INVENTORY_MAX_CHARS = 60000
 
-DOCS_DICT = load_reference_docs()
+# قاعدة المعرفة تُحمَّل ديناميكياً عبر knowledge_engine من bot/knowledge/manifest.json.
 
 
 def refresh_inventory_cache(force=False):
@@ -142,27 +154,76 @@ def log_question_to_sheet(question_text, has_image=False):
     except Exception:
         pass
 
-def select_relevant_knowledge(user_query, max_chars=8000):
-    return select_knowledge(DOCS_DICT, user_query, max_chars=max_chars)
+def select_relevant_knowledge(user_query, max_chars=4500, history=None):
+    """استرجاع المقاطع الموثوقة من قاعدة المعرفة الجديدة (مع ترويسة المصادر)."""
+    return build_knowledge_prompt(
+        user_query,
+        max_chars=max_chars,
+        max_chunks=5,
+        history=history,
+    )
 
-def build_system_prompt(knowledge_text):
-    inv = get_inventory_text()
-    return f"""
-أنت المساعد الذكي الرسمي لـ «الحمد - محل سوق الزينة» المتخصص في أسماك الزينة والحيوانات الأليفة ومستلزماتها.
-القواعد:
-1. أجب بلطف واختصار مناسب لرسائل واتساب باللغة العربية الفصحى المبسطة وفي نقاط واضحة.
-2. استند أولاً إلى قاعدة المعرفة وقائمة الأسعار الحية أدناه، ولا تخمّن أي سعر غير موجود.
-3. إذا طلب العميل إتمام شراء أو توصيل أو التحدث للإدارة، أرسل له رابط رقم المحل الرئيسي مباشرة: https://wa.me/{MAIN_SHOP_WHATSAPP}
-4. عند تحليل صورة، اذكر أن التشخيص مبدئي وقدّم الإسعاف الآمن، وفي الحالات الخطيرة وجّهه لطبيب بيطري مختص.
-5. الأسماك الحية: المحل متخصص في بيع أسماك الزينة الحية وفق جدول المخزون والشيت. أي سؤال عن أسماك حية بأي لفظ أو اسم نوع يُجاب من قائمة الأسعار/الشيت. لا تستنتج من قواعد القطط أو الكلاب أن الأسماك غير متاحة، ولا تصرّح أبداً بأن المحل غير متخصص في الأسماك الحية أو لا يوفّرها. إذا لم تظهر الأسماك في قائمة الأسعار أو لم تكن القائمة متاحة، لا تستنتج عدم التوفر؛ وضّح أن التوفر اليومي يتأكد من الإدارة عبر الرابط.
-6. طعام كل نوع: عند سؤال العميل عن طعام حيوان معين (أسماك، قطط، كلاب، طيور...)، اعرض فقط أصناف الطعام المخصصة لهذا النوع بالاعتماد على اسم الصنف والملاحظات والأسماء البديلة، ولا تذكر أطعمة الأنواع الأخرى إطلاقاً. إذا لم يتضح نوع الحيوان فاسأل العميل. استخدم الأسماء البديلة المسجلة في الشيت (مثل «دراي قطط» = «طعام قطط») لمطابقة طلب العميل بالمنتج الرسمي.
 
---- قائمة الأسعار والتوفر الحالية ---
-{inv}
+def build_system_prompt(knowledge_text, inventory_text=None, *, has_image=False):
+    """موجّه النظام الموحد من السياسة المشتركة لقناة واتساب."""
+    if inventory_text is None:
+        _, inventory_text = get_inventory_snapshot()
+    return build_policy_system_prompt(
+        knowledge_text,
+        inventory_text=inventory_text,
+        channel="whatsapp",
+        has_image=has_image,
+        shop_whatsapp=MAIN_SHOP_WHATSAPP,
+    )
 
---- قاعدة المعرفة المعتمدة ---
-{knowledge_text}
-"""
+
+def _sanitize_model_reply(reply_text):
+    """فحص برمجي للأسعار الواردة في رد النموذج ومطابقتها بالمخزون."""
+    text = str(reply_text or "")
+    try:
+        items, _ = get_inventory_snapshot()
+        return sanitize_reply_prices(text, items).text
+    except Exception:
+        return text
+
+
+def _get_direct_guard_reply(prompt, img_bytes):
+    """ردود مباشرة مدققة من الشيت (أسماك/طيور حية، طعام، حيوانات غير المباعة حية)."""
+    if img_bytes or not prompt:
+        return None
+    items, _ = get_inventory_snapshot()
+    if is_live_fish_intent(prompt):
+        return build_live_fish_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+    if is_live_bird_intent(prompt):
+        return build_live_bird_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+    if is_food_query_intent(prompt):
+        return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+    if is_no_sale_animal_intent(prompt):
+        return build_no_sale_animal_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+    return None
+
+
+def _groq_history_messages(history):
+    messages = []
+    for item in clean_history(history, limit=10, max_chars=800):
+        messages.append({
+            "role": "assistant" if item["role"] == "assistant" else "user",
+            "content": item["content"],
+        })
+    return messages
+
+
+def _gemini_history_contents(history):
+    contents = []
+    for item in clean_history(history, limit=10, max_chars=800):
+        role = "model" if item["role"] == "assistant" else "user"
+        contents.append(
+            types.Content(
+                role=role,
+                parts=[types.Part.from_text(text=item["content"])],
+            )
+        )
+    return contents
 
 def download_whatsapp_image(media_id):
     try:
@@ -178,19 +239,24 @@ def download_whatsapp_image(media_id):
     except Exception:
         return None, None
 
-def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
-    # حارس الأسماك الحية: رد حاسم مباشر من الشيت قبل استدعاء النموذج.
-    if not img_bytes and is_live_fish_intent(prompt):
-        items, _ = get_inventory_snapshot()
-        return build_live_fish_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+def generate_ai_reply(prompt, img_bytes=None, img_mime=None, history=None):
+    # ردود مباشرة مدققة من الشيت قبل استدعاء النموذج:
+    # الأسماك الحية، الطيور الحية، الطعام حسب نوع الحيوان، الحيوانات غير المباعة حية.
+    guard_reply = _get_direct_guard_reply(prompt, img_bytes)
+    if guard_reply:
+        return guard_reply
 
-    # حارس أسئلة الطعام: لا يعرض إلا طعام نوع الحيوان المذكور في السؤال.
-    if not img_bytes and is_food_query_intent(prompt):
-        items, _ = get_inventory_snapshot()
-        return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt)
-
-    kb = select_relevant_knowledge(prompt + (" صورة تشخيص مرض طحالب" if img_bytes else ""))
-    sys_prompt = build_system_prompt(kb)
+    kb_text, _ = select_relevant_knowledge(
+        prompt + (" صورة تشخيص مرض طحالب" if img_bytes else ""),
+        max_chars=4500,
+        history=history,
+    )
+    _, inv_text = get_inventory_snapshot()
+    sys_prompt = build_system_prompt(
+        kb_text,
+        inventory_text=inv_text,
+        has_image=bool(img_bytes),
+    )
 
     if groq_client:
         try:
@@ -199,6 +265,7 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
                 if img_bytes
                 else ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"]
             )
+            history_msgs = _groq_history_messages(history)
             for m in models:
                 try:
                     if img_bytes:
@@ -209,23 +276,26 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
                         ]
                     else:
                         user_content = prompt
+                    messages = [{"role": "system", "content": sys_prompt}]
+                    messages.extend(history_msgs)
+                    messages.append({"role": "user", "content": user_content})
                     resp = groq_client.chat.completions.create(
                         model=m,
-                        messages=[
-                            {"role": "system", "content": sys_prompt},
-                            {"role": "user", "content": user_content}
-                        ],
+                        messages=messages,
                         temperature=0.3,
                         max_tokens=900
                     )
                     if resp.choices and resp.choices[0].message.content:
-                        return resp.choices[0].message.content.strip()
+                        return _sanitize_model_reply(
+                            resp.choices[0].message.content.strip()
+                        )
                 except Exception:
                     continue
         except Exception:
             pass
 
     if gemini_client:
+        history_contents = _gemini_history_contents(history)
         for m in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"):
             try:
                 parts = [types.Part.from_text(text=prompt)]
@@ -238,17 +308,20 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None):
                 http_opts = build_gemini_http_options(12, attempts=1)
                 if http_opts is not None:
                     gemini_cfg_kwargs["http_options"] = http_opts
+                contents = list(history_contents)
+                contents.append(types.Content(role="user", parts=parts))
                 resp = gemini_client.models.generate_content(
                     model=m,
-                    contents=[types.Content(role="user", parts=parts)],
+                    contents=contents,
                     config=types.GenerateContentConfig(**gemini_cfg_kwargs)
                 )
                 if resp.text:
-                    return resp.text.strip()
+                    return _sanitize_model_reply(resp.text.strip())
             except Exception:
                 continue
 
-    return f"أهلاً بك في محل سوق الزينة 🐠\nيوجد ضغط مؤقت الآن، يمكنك التواصل مباشرة مع الإدارة هنا:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}"
+    return f"أهلاً بك في محل «سوق الزينة» 🐠\nيوجد ضغط مؤقت الآن، يمكنك التواصل مباشرة مع الإدارة هنا:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}"
+
 
 def send_whatsapp_text(to_number, text):
     url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
@@ -273,13 +346,34 @@ def send_whatsapp_text(to_number, text):
     except Exception as e:
         print("WhatsApp send error:", e)
 
+def _load_whatsapp_history(sender, channel="whatsapp_render"):
+    """قراءة آخر 10 رسائل للمحادثة من Upstash (أو البديل المؤقت) دون كشف أي مفاتيح."""
+    try:
+        store = get_conversation_store()
+        chat_key = make_chat_key(channel, sender)
+        return store, chat_key, store.get_history(chat_key, limit=10)
+    except Exception:
+        return None, "", []
+
+
+def _save_whatsapp_exchange(store, chat_key, user_text, assistant_text):
+    if store is None or not chat_key:
+        return
+    try:
+        store.append_exchange(chat_key, user_text, assistant_text)
+    except Exception:
+        pass
+
+
 def handle_message_async(sender, prompt, media_id=None):
     img_bytes, img_mime = (None, None)
     if media_id:
         img_bytes, img_mime = download_whatsapp_image(media_id)
     log_question_to_sheet(prompt, has_image=bool(img_bytes))
-    reply = generate_ai_reply(prompt, img_bytes, img_mime)
+    store, chat_key, history = _load_whatsapp_history(sender)
+    reply = generate_ai_reply(prompt, img_bytes, img_mime, history=history)
     send_whatsapp_text(sender, reply)
+    _save_whatsapp_exchange(store, chat_key, prompt, reply)
 
 
 def handle_invoice_async(sender, media_id):
@@ -378,6 +472,25 @@ def run_self_diagnostics():
             )
     else:
         report.append("❌ *ويب هوك الشيت (ORDER_WEBHOOK_URL):* غير مضبوط.")
+
+    # فحص ذاكرة المحادثة (Upstash Redis اختياري) دون طباعة أي مفاتيح
+    try:
+        store_state = get_conversation_store().ping()
+        if store_state.get("ok"):
+            if store_state.get("backend") == "upstash":
+                report.append("✅ *ذاكرة المحادثة (Upstash Redis):* متصلة وتعمل.")
+            else:
+                report.append(
+                    "✅ *ذاكرة المحادثة:* بديل مؤقت في الذاكرة "
+                    "(مفاتيح Upstash غير مضبوطة)."
+                )
+        else:
+            report.append(
+                "⚠️ *ذاكرة المحادثة (Upstash Redis):* تعذر الفحص "
+                f"({str(store_state.get('message') or 'خطأ')[:60]})."
+            )
+    except Exception as e:
+        report.append(f"⚠️ *ذاكرة المحادثة:* تعذر الفحص ({type(e).__name__}).")
 
     report.append(f"📱 *رقم المدير المعتمد:* {ADMIN_PHONE or 'غير محدد'}")
     return "\n".join(report)
