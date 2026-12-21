@@ -177,7 +177,7 @@ def get_compact_catalog_for_prompt(max_chars=60000):
         used_chars += len(line) + 1
     return "\n".join(entries)
 
-def get_direct_guard_reply(prompt, items):
+def get_direct_guard_reply(prompt, items, history=None):
     """ردود مباشرة مدققة من الشيت (الأسماك/الطيور الحية، الطعام، الحيوانات غير المباعة حية)."""
     if not prompt:
         return None
@@ -186,13 +186,13 @@ def get_direct_guard_reply(prompt, items):
     if is_live_bird_intent(prompt):
         return build_live_bird_reply(items, MAIN_SHOP_WHATSAPP, prompt)
     if is_food_query_intent(prompt):
-        return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+        return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     if is_no_sale_animal_intent(prompt):
         return build_no_sale_animal_reply(items, MAIN_SHOP_WHATSAPP, prompt)
     return None
 
 
-def search_catalog_fallback(prompt):
+def search_catalog_fallback(prompt, history=None):
     """رد مباشر مدقق من المخزون للأسماك الحية وللأسعار/التوفر، وخط دفاع عند تعطل المحركات"""
     refresh_inventory_cache()
     items = INVENTORY_CACHE.get("items", [])
@@ -201,7 +201,7 @@ def search_catalog_fallback(prompt):
     if not p_norm:
         return None
 
-    guard_reply = get_direct_guard_reply(prompt, items)
+    guard_reply = get_direct_guard_reply(prompt, items, history=history)
     if guard_reply:
         return guard_reply
 
@@ -353,7 +353,11 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None, history=None):
     # والأسعار/التوفر عند سؤال مباشر عن المخزون)؛ لا تعتمد على تفسير النموذج.
     if not img_bytes:
         refresh_inventory_cache()
-        guard_reply = get_direct_guard_reply(prompt, INVENTORY_CACHE.get("items", []))
+        guard_reply = get_direct_guard_reply(
+            prompt,
+            INVENTORY_CACHE.get("items", []),
+            history=history,
+        )
         if guard_reply:
             return guard_reply
         p_norm = _norm_ar_text(prompt)
@@ -373,7 +377,7 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None, history=None):
             )
         )
         if is_catalog_question:
-            fallback_catalog = search_catalog_fallback(prompt)
+            fallback_catalog = search_catalog_fallback(prompt, history=history)
             if fallback_catalog:
                 return fallback_catalog
 
@@ -459,7 +463,7 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None, history=None):
                 continue
 
     # 3. خط الأمان التلقائي: استخراج الرد من المخزون مباشرة إذا تعطلت المحركات
-    fallback_catalog = search_catalog_fallback(prompt)
+    fallback_catalog = search_catalog_fallback(prompt, history=history)
     if fallback_catalog:
         return fallback_catalog
 

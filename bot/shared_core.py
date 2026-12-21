@@ -1175,13 +1175,30 @@ _FOOD_CARE_PHRASES = tuple(
     )
 )
 
+# ألفاظ تدل على منتجات غير غذائية؛ إذا اجتمعت مع كلمة طعام فالسؤال مختلط
+# ويُترك للنموذج ليجيب عن كل الأصناف من قائمة المخزون بدل حارس الطعام.
+_NON_FOOD_PRODUCT_TERMS = tuple(
+    normalize_arabic(term)
+    for term in (
+        "رمل", "ليتر بوكس", "لتر بوكس", "litter",
+        "مستلزمات", "اكسسوارات", "اكسسوار",
+        "لعبه", "العاب", "حبل", "طوق", "سلسله",
+        "قفص", "اقفاص", "بيت", "عش", "اعشاش",
+        "شامبو", "فرشاه", "مشط", "مقص", "منظف", "مطهر", "معطر",
+        "فلتر", "حوض", "احواض", "مضخه", "سخان", "كشاف", "اضاءه",
+        "هيتر", "ثرموستات", "ديكور", "صخور", "جرش", "خشب",
+        "نبات", "نباتات", "بذور", "سماد", "تربه", "صبار", "كاكتوس",
+        "شتله", "شتلات", "اصيص",
+    )
+)
+
 ANIMAL_TYPE_TERMS = {
     "fish": (
         "سمك", "سمكه", "سمكي", "سمكتي", "اسماك", "fish", "fishes",
     ),
     "cat": (
         "قط", "قطه", "قطط", "قططي", "قطتي", "بسه", "بسي", "بستي",
-        "cat", "cats", "kitten",
+        "cat", "cats", "kitten", "كات", "كاتس",
     ),
     "dog": (
         "كلب", "كلبه", "كلاب", "كلابي", "كلبي", "جرو", "جراء",
@@ -1229,9 +1246,39 @@ def _query_token_forms(text):
     return forms
 
 
+def _animal_query_token_forms(text):
+    """صور الكلمات لاستنتاج نوع الحيوان، مع دعم «بـ» الجر الملتصقة مثل «بقط»."""
+    forms = set()
+    for token in normalize_arabic(text or "").split():
+        if not token:
+            continue
+        forms.update(token_forms(token))
+        if token.startswith("ب") and len(token) > 2:
+            forms.update(token_forms(token[1:]))
+    return forms
+
+
 def _food_text_terms(text):
     """هل يحتوي النص على كلمة تدل على الطعام/العلف؟"""
     return _query_token_forms(text) & _FOOD_QUERY_TERM_FORMS
+
+
+def _has_non_food_product_term(norm_text):
+    """هل يذكر النص منتجاً غير غذائي (رمل، مستلزمات، نبات...)? """
+    forms = set()
+    for token in (norm_text or "").split():
+        forms.update(token_forms(token))
+        # token_forms لا يحذف واو/فاء العطف المجردة قبل كلمة بدون «ال»
+        # مثل «ورمل»، فنضيف الصورة المجردة محلياً لهذا الفحص.
+        if token.startswith(("و", "ف")) and len(token) > 3:
+            forms.add(token[1:])
+    for term in _NON_FOOD_PRODUCT_TERMS:
+        if " " in term:
+            if term in norm_text:
+                return True
+        elif term in forms:
+            return True
+    return False
 
 
 def _strip_flavor_terms(norm_text):
@@ -1245,7 +1292,7 @@ def detect_animal_types(text):
     norm = _strip_flavor_terms(normalize_arabic(text or ""))
     if not norm:
         return set()
-    forms = _query_token_forms(norm)
+    forms = _animal_query_token_forms(norm)
     found = {
         key
         for key, type_forms in _ANIMAL_TYPE_FORMS.items()
@@ -1254,6 +1301,34 @@ def detect_animal_types(text):
     if forms & _FISH_SPECIES_TOKENS:
         found.add("fish")
     return found
+
+
+def _history_animal_types(history, max_messages=10):
+    """استنتاج نوع الحيوان من أحدث رسائل العميل في سجل المحادثة.
+
+    نعتمد على رسائل العميل فقط لأن ردود المساعد العامة (مثل سؤال «لأي حيوان؟»
+    الذي يسرد كل الأنواع) قد تُضلل الاستنتاج.
+    """
+    if not history:
+        return set()
+    try:
+        messages = list(history)[-max_messages:]
+    except TypeError:
+        return set()
+    for item in reversed(messages):
+        if isinstance(item, dict):
+            role = str(item.get("role") or "").strip().lower()
+            content = str(item.get("content") or "")
+        elif isinstance(item, str):
+            role, content = "user", item
+        else:
+            continue
+        if role not in ("user", "human"):
+            continue
+        types = detect_animal_types(content)
+        if types:
+            return types
+    return set()
 
 
 def item_animal_types(item):
@@ -1271,6 +1346,10 @@ def is_food_query_intent(text):
     """هل الرسالة استفسار عن توفر/سعر طعام (وليس سؤال رعاية أو مرض)؟"""
     norm = normalize_arabic(text or "")
     if not norm or not _food_text_terms(norm):
+        return False
+
+    # الطلبات المختلطة (مثل طعام + رمل) تُترك للنموذج ليجيب عن كل الأصناف.
+    if _has_non_food_product_term(norm):
         return False
 
     forms = _query_token_forms(norm)
@@ -1312,11 +1391,17 @@ def _food_item_direct_match(item, query_norm):
     return False
 
 
-def select_food_items_for_query(items, query):
-    """اختيار أصناف الطعام التي تطابق نوع الحيوان المذكور في السؤال فقط."""
+def select_food_items_for_query(items, query, history=None):
+    """اختيار أصناف الطعام التي تطابق نوع الحيوان المذكور في السؤال فقط.
+
+    إذا لم يذكر العميل نوع الحيوان في رسالته الحالية يُستنتج من أحدث رسالة
+    للعميل في سجل المحادثة (متابعة مثل «بكام الدراي؟» بعد الحديث عن القطط).
+    """
     available_food = collect_food_items(items)
     query_norm = normalize_arabic(query or "")
     targets = detect_animal_types(query)
+    if not targets:
+        targets = _history_animal_types(history)
     if not targets:
         direct = [
             it
@@ -1335,7 +1420,7 @@ def select_food_items_for_query(items, query):
     return matches, targets
 
 
-def build_food_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
+def build_food_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query="", history=None):
     """بناء رد من المخزون لسؤال الطعام مقصوراً على نوع الحيوان المسؤول عنه."""
     items = items or []
     link = _shop_whatsapp_link(shop_url)
@@ -1348,7 +1433,7 @@ def build_food_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
             f"{link}"
         )
 
-    matches, targets = select_food_items_for_query(items, query)
+    matches, targets = select_food_items_for_query(items, query, history=history)
 
     if not targets:
         if matches:

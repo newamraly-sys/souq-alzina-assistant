@@ -321,6 +321,57 @@ class GuardTests(unittest.TestCase):
         self.assertNotIn("دراي قطط", ask_reply)
         self.assertNotIn("دراي كلاب", ask_reply)
 
+    def test_food_guard_uses_history_for_followups(self):
+        cat_history = [
+            {"role": "user", "content": "عندكم طعام للقطط الصغيرة؟"},
+            {"role": "assistant", "content": "أطعمة القطط المتوفرة حالياً: دراي قطط"},
+        ]
+        reply = sc.build_food_reply(
+            ITEMS, "201063512728", "بكام الدراي؟", history=cat_history
+        )
+        self.assertIn("دراي قطط", reply)
+        self.assertNotIn("دراي كلاب", reply)
+        self.assertNotIn("لأي حيوان", reply)
+
+        # «بقط» (بـ الجر الملتصقة) في رسالة سابقة تُستنتج منها القطط أيضاً.
+        prefixed_history = [
+            {"role": "user", "content": "إزاي أعتني بقط صغير؟"},
+            {"role": "assistant", "content": "إليك نصائح العناية بالقطط الصغيرة..."},
+        ]
+        prefixed_reply = sc.build_food_reply(
+            ITEMS, "201063512728", "بكام الدراي؟", history=prefixed_history
+        )
+        self.assertIn("دراي قطط", prefixed_reply)
+        self.assertNotIn("دراي كلاب", prefixed_reply)
+        self.assertNotIn("لأي حيوان", prefixed_reply)
+
+        # نوع الحيوان المذكور في الرسالة الحالية له الأولوية على السجل.
+        dog_reply = sc.build_food_reply(
+            ITEMS, "201063512728", "بكام دراي الكلاب؟", history=cat_history
+        )
+        self.assertIn("دراي كلاب", dog_reply)
+        self.assertNotIn("دراي قطط", dog_reply)
+
+        # رد المساعد العام الذي يسرد كل الأنواع لا يُستخدم لاستنتاج نوع.
+        generic_history = [
+            {
+                "role": "assistant",
+                "content": "لأي حيوان تبحث عن طعام؟ (الأسماك، القطط، الكلاب، الطيور...)",
+            },
+        ]
+        ask_reply = sc.build_food_reply(
+            ITEMS, "201063512728", "بكام الدراي؟", history=generic_history
+        )
+        self.assertIn("لأي حيوان", ask_reply)
+
+    def test_food_guard_skips_mixed_requests_and_detects_kat(self):
+        mixed = "محتاج 1 كيلو دراي دودزي جنيور وكيس رمل رست كات اسمر 5 لتر"
+        self.assertFalse(sc.is_food_query_intent(mixed))
+        self.assertFalse(sc.is_no_sale_animal_intent(mixed))
+        self.assertFalse(sc.is_food_query_intent("بكام دراي قطط ورمل قطط؟"))
+        self.assertTrue(sc.is_food_query_intent("بكام دراي قطط؟"))
+        self.assertEqual(sc.detect_animal_types("رمل رست كات"), {"cat"})
+
     def test_no_sale_animal_guard(self):
         positives = [
             "القطط للبيع؟",
@@ -709,6 +760,16 @@ class EntryPointSmokeTests(unittest.TestCase):
             src = (ROOT / rel).read_text(encoding="utf-8")
             self.assertNotIn("DOCS_DICT", src, rel)
             self.assertNotIn("الحمد", src, rel)
+
+    def test_chat_input_is_below_conversation(self):
+        app_src = (ROOT / "app.py").read_text(encoding="utf-8")
+        history_pos = app_src.index("for msg in st.session_state.messages:")
+        container_pos = app_src.index("chat_reply_container = st.container()")
+        input_pos = app_src.index("prompt = st.chat_input(")
+        reply_pos = app_src.index("with chat_reply_container:")
+        self.assertLess(history_pos, container_pos)
+        self.assertLess(container_pos, input_pos)
+        self.assertLess(input_pos, reply_pos)
 
 
 if __name__ == "__main__":

@@ -187,7 +187,7 @@ def _sanitize_model_reply(reply_text):
         return text
 
 
-def _get_direct_guard_reply(prompt, img_bytes):
+def _get_direct_guard_reply(prompt, img_bytes, history=None):
     """ردود مباشرة مدققة من الشيت (أسماك/طيور حية، طعام، حيوانات غير المباعة حية)."""
     if img_bytes or not prompt:
         return None
@@ -197,7 +197,7 @@ def _get_direct_guard_reply(prompt, img_bytes):
     if is_live_bird_intent(prompt):
         return build_live_bird_reply(items, MAIN_SHOP_WHATSAPP, prompt)
     if is_food_query_intent(prompt):
-        return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+        return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     if is_no_sale_animal_intent(prompt):
         return build_no_sale_animal_reply(items, MAIN_SHOP_WHATSAPP, prompt)
     return None
@@ -242,7 +242,7 @@ def download_whatsapp_image(media_id):
 def generate_ai_reply(prompt, img_bytes=None, img_mime=None, history=None):
     # ردود مباشرة مدققة من الشيت قبل استدعاء النموذج:
     # الأسماك الحية، الطيور الحية، الطعام حسب نوع الحيوان، الحيوانات غير المباعة حية.
-    guard_reply = _get_direct_guard_reply(prompt, img_bytes)
+    guard_reply = _get_direct_guard_reply(prompt, img_bytes, history=history)
     if guard_reply:
         return guard_reply
 
