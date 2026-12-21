@@ -30,10 +30,12 @@ if str(_BOT_DIR) not in sys.path:
 
 from shared_core import (  # noqa: E402
     DEFAULT_SHOP_WHATSAPP,
+    INVENTORY_PROMPT_MAX_CHARS,
     build_food_reply,
     build_live_bird_reply,
     build_live_fish_reply,
     build_no_sale_animal_reply,
+    build_prompt_inventory_text,
     classify_question,
     format_price,
     get_egypt_today,
@@ -48,6 +50,7 @@ from shared_core import (  # noqa: E402
     parse_int,
     parse_inventory_csv,
     parse_price,
+    safe_error_summary,
     token_forms,
 )
 from knowledge_engine import (  # noqa: E402
@@ -58,8 +61,15 @@ from assistant_policy import (  # noqa: E402
     SHEET_SOURCE,
     SHOP_CARD_SOURCE,
     SHOP_NAME,
+    build_conversation_context,
     build_system_prompt as build_policy_system_prompt,
     sanitize_reply_prices,
+)
+from conversation_store import (  # noqa: E402
+    DEFAULT_MODEL_HISTORY_MAX_CHARS,
+    DEFAULT_MODEL_HISTORY_MESSAGES,
+    DEFAULT_MODEL_HISTORY_MIN_MESSAGES,
+    select_recent_messages,
 )
 
 def get_setting(name, default=""):
@@ -686,12 +696,12 @@ from pypdf import PdfReader
 logger = logging.getLogger(__name__)
 
 
-def _retrieve_knowledge(user_query, max_chars=7500, history=None):
+def _retrieve_knowledge(user_query, max_chars=4000, history=None):
     """استرجاع المقاطع الموثوقة من قاعدة المعرفة الجديدة (مع ترويسة المصادر)."""
     return build_knowledge_prompt(
         user_query,
         max_chars=max_chars,
-        max_chunks=6,
+        max_chunks=5,
         history=history,
     )
 
@@ -702,6 +712,7 @@ def build_system_prompt(
     *,
     channel="app",
     has_image=False,
+    conversation_context=None,
 ):
     """موجّه النظام الموحد من السياسة المشتركة (دون تكرار القواعد في التطبيق)."""
     if inventory_text is None:
@@ -719,6 +730,7 @@ def build_system_prompt(
         channel=channel,
         has_image=has_image,
         shop_whatsapp=WHATSAPP_NUMBER,
+        conversation_context=conversation_context,
     )
 
 
@@ -746,6 +758,19 @@ def _render_used_sources(sources):
                 st.markdown(f"- [{label}]({url})")
             else:
                 st.markdown(f"- {label}")
+_GROQ_TEXT_FALLBACKS = (
+    "llama-3.3-70b-versatile",
+    "openai/gpt-oss-120b",
+    "llama-3.1-8b-instant",
+)
+_GROQ_VISION_FALLBACKS = ("qwen/qwen3.8-27b",)
+_GEMINI_FALLBACK_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+)
+
+
 @st.cache_data(
     ttl=30,
     max_entries=4,
@@ -759,7 +784,8 @@ def get_active_groq_models(_client, vision_only=False):
         إرجاع نماذج الرؤية المعتمدة فقط.
 
     vision_only=False:
-        إرجاع أفضل أربعة نماذج مرشحة للمحادثات.
+        إرجاع أفضل أربعة نماذج مرشحة للمحادثات، مع بدء الأولوية بـ
+        llama-3.3-70b-versatile.
     """
 
     if _client is None:
@@ -827,9 +853,7 @@ def get_active_groq_models(_client, vision_only=False):
 
             # قائمة محددة للنماذج الموثقة للرؤية
             # في بيئة الإنتاج الحالية.
-            vision_allowlist = {
-                "qwen/qwen3.8-27b"
-            }
+            vision_allowlist = set(_GROQ_VISION_FALLBACKS)
 
             vision_models = [
                 model
@@ -837,18 +861,23 @@ def get_active_groq_models(_client, vision_only=False):
                 if model.casefold() in vision_allowlist
             ]
 
-            return sorted(vision_models)[:3]
+            return sorted(vision_models)[:3] or list(_GROQ_VISION_FALLBACKS)
+
+        if not active:
+            return list(_GROQ_TEXT_FALLBACKS)
 
         # =====================================
         # ترتيب نماذج المحادثات
         # =====================================
 
         priority = (
-            "qwen",
+            "llama-3.3-70b-versatile",
+            "gpt-oss-120b",
             "gpt-oss",
-            "llama-4",
+            "llama-3.1-8b-instant",
             "llama-3.3",
             "llama",
+            "qwen",
             "kimi",
             "deepseek",
             "gemma",
@@ -866,18 +895,17 @@ def get_active_groq_models(_client, vision_only=False):
 
             return len(priority), model_lower
 
-        return sorted(
-            active,
-            key=sort_key
-        )[:4]
+        ordered = sorted(active, key=sort_key)[:4]
+        return ordered or list(_GROQ_TEXT_FALLBACKS)
 
-    except Exception:
+    except Exception as exc:
 
-        logging.exception(
-            "Failed to retrieve Groq models"
+        logging.warning(
+            "Failed to retrieve Groq models: %s",
+            safe_error_summary(exc),
         )
 
-        return []
+        return list(_GROQ_VISION_FALLBACKS if vision_only else _GROQ_TEXT_FALLBACKS)
 
 
 
@@ -1123,10 +1151,11 @@ if prompt:
         except Exception as exc:
             print(f"Question logging failed: {type(exc).__name__}")
 
-        # سجل المحادثة السابق (بدون السؤال الحالي) لتمريره لمحرك الاسترجاع.
+        # سجل المحادثة السابق (بدون السؤال الحالي) لتمريره لمحرك الاسترجاع
+        # وللحراس ولسياق المحادثة: آخر 12 رسالة (6 أدوار) للحفاظ على المتابعة.
         history_for_retrieval = [
             {"role": m.get("role"), "content": m.get("content", "")}
-            for m in st.session_state.messages[-6:]
+            for m in st.session_state.messages[-12:]
             if m.get("role") in ("user", "assistant") and m.get("content")
         ]
 
@@ -1146,7 +1175,7 @@ if prompt:
         # === تجهيز المعرفة والسياق وقائمة الأسعار المحدّثة ===
         relevant_kb, kb_result = _retrieve_knowledge(
             prompt,
-            max_chars=7500,
+            max_chars=4000,
             history=history_for_retrieval,
         )
         kb_sources = list(kb_result.sources)
@@ -1168,6 +1197,15 @@ if prompt:
         st.session_state["inventory_text"] = current_inventory_text
         globals()["inventory_text"] = current_inventory_text
 
+        # نسخة مرشّحة مختصرة من المخزون لموجّه النموذج فقط (حد ~4500 حرف)
+        # لتقليل استهلاك حدود النماذج المجانية؛ القائمة الكاملة تبقى للحراس والتبويب.
+        prompt_inventory_text = build_prompt_inventory_text(
+            inventory_items,
+            prompt,
+            history=history_for_retrieval,
+            max_chars=INVENTORY_PROMPT_MAX_CHARS,
+        )
+
         # حراس الرد المباشر من الشيت قبل استدعاء النموذج:
         # الأسماك الحية، الطيور الحية، الطعام حسب نوع الحيوان، ثم الحيوانات غير المباعة حية.
         guard_reply = None
@@ -1177,12 +1215,14 @@ if prompt:
                     inventory_items,
                     WHATSAPP_NUMBER,
                     prompt,
+                    history=history_for_retrieval,
                 )
             elif is_live_bird_intent(prompt):
                 guard_reply = build_live_bird_reply(
                     inventory_items,
                     WHATSAPP_NUMBER,
                     prompt,
+                    history=history_for_retrieval,
                 )
             elif is_food_query_intent(prompt):
                 guard_reply = build_food_reply(
@@ -1196,16 +1236,24 @@ if prompt:
                     inventory_items,
                     WHATSAPP_NUMBER,
                     prompt,
+                    history=history_for_retrieval,
                 )
 
         system_prompt = build_system_prompt(
             relevant_kb,
-            inventory_text=current_inventory_text,
+            inventory_text=prompt_inventory_text,
             channel="app",
             has_image=bool(img_bytes),
+            conversation_context=build_conversation_context(history_for_retrieval),
         )
 
-        recent_msgs = st.session_state.messages[-11:]
+        # نافذة سجل النموذج: حتى 21 رسالة و~8000 حرف مع الاحتفاظ بآخر 4 رسائل على الأقل.
+        recent_msgs = select_recent_messages(
+            st.session_state.messages,
+            max_messages=DEFAULT_MODEL_HISTORY_MESSAGES,
+            max_chars=DEFAULT_MODEL_HISTORY_MAX_CHARS,
+            min_messages=DEFAULT_MODEL_HISTORY_MIN_MESSAGES,
+        )
 
         # === توليد رد المساعد ===
         with st.chat_message("assistant"):
@@ -1326,136 +1374,137 @@ if prompt:
                                     break
 
                             except Exception as exc:
-                                print(
-                                    f"Groq model failed "
-                                    f"({current_model}): "
-                                    f"{type(exc).__name__}"
+                                logging.warning(
+                                    "Groq model failed (%s): %s",
+                                    current_model,
+                                    safe_error_summary(exc),
                                 )
                                 continue
 
                     except Exception as exc:
-                        print(
-                            f"Groq processing failed: "
-                            f"{type(exc).__name__}"
+                        logging.warning(
+                            "Groq processing failed: %s",
+                            safe_error_summary(exc),
                         )
-                    # === المحاولة الثانية: Gemini ===
-                    if not success and gemini_client:
 
-                        try:
-                            contents = []
+                # === المحاولة الثانية: Gemini (احتياطي دائم حتى لو غاب Groq) ===
+                if not success and gemini_client:
 
-                            for idx, item in enumerate(recent_msgs):
+                    try:
+                        contents = []
 
-                                role = (
-                                    "model"
-                                    if item["role"] == "assistant"
-                                    else "user"
+                        for idx, item in enumerate(recent_msgs):
+
+                            role = (
+                                "model"
+                                if item["role"] == "assistant"
+                                else "user"
+                            )
+
+                            parts = [
+                                types.Part.from_text(
+                                    text=item["content"]
                                 )
+                            ]
 
-                                parts = [
-                                    types.Part.from_text(
-                                        text=item["content"]
-                                    )
-                                ]
-
-                                if (
-                                    idx == len(recent_msgs) - 1
-                                    and img_bytes
-                                ):
-                                    parts.append(
-                                        types.Part.from_bytes(
-                                            data=img_bytes,
-                                            mime_type=img_mime
-                                        )
-                                    )
-
-                                contents.append(
-                                    types.Content(
-                                        role=role,
-                                        parts=parts
+                            if (
+                                idx == len(recent_msgs) - 1
+                                and img_bytes
+                            ):
+                                parts.append(
+                                    types.Part.from_bytes(
+                                        data=img_bytes,
+                                        mime_type=img_mime
                                     )
                                 )
 
-                            for current_model in [
-                                "gemini-3.5-flash-lite",
-                                "gemini-3.8-flash"
-                            ]:
+                            contents.append(
+                                types.Content(
+                                    role=role,
+                                    parts=parts
+                                )
+                            )
 
-                                try:
-                                    response_stream = (
-                                        gemini_client.models.generate_content_stream(
-                                            model=current_model,
-                                            contents=contents,
-                                            config=types.GenerateContentConfig(
-                                                system_instruction=system_prompt,
-                                                temperature=0.3
-                                            )
+                        for current_model in _GEMINI_FALLBACK_MODELS:
+
+                            try:
+                                response_stream = (
+                                    gemini_client.models.generate_content_stream(
+                                        model=current_model,
+                                        contents=contents,
+                                        config=types.GenerateContentConfig(
+                                            system_instruction=system_prompt,
+                                            temperature=0.3
                                         )
                                     )
+                                )
 
-                                    candidate_text = ""
+                                candidate_text = ""
 
-                                    for chunk in response_stream:
-                                        if chunk.text:
-                                            candidate_text += chunk.text
+                                for chunk in response_stream:
+                                    if chunk.text:
+                                        candidate_text += chunk.text
 
-                                            message_placeholder.markdown(
-                                                candidate_text + "▌"
-                                            )
+                                        message_placeholder.markdown(
+                                            candidate_text + "▌"
+                                        )
 
-                                    if candidate_text.strip():
-                                        full_text = candidate_text
-                                        message_placeholder.markdown(full_text)
-                                        success = True
-                                        break
+                                if candidate_text.strip():
+                                    full_text = candidate_text
+                                    message_placeholder.markdown(full_text)
+                                    success = True
+                                    break
 
-                                except Exception as exc:
-                                    print(
-                                        f"Gemini model failed "
-                                        f"({current_model}): "
-                                        f"{type(exc).__name__}"
-                                    )
-                                    continue
+                            except Exception as exc:
+                                logging.warning(
+                                    "Gemini model failed (%s): %s",
+                                    current_model,
+                                    safe_error_summary(exc),
+                                )
+                                continue
 
-                        except Exception as exc:
-                            print(
-                                f"Gemini processing failed: "
-                                f"{type(exc).__name__}"
-                            )
-
-                    # === فشل جميع المحاولات ===
-                    if not success:
-
-                        full_text = (
-                            "عذراً، يوجد ضغط مؤقت على الخادم الآن. "
-                            "يرجى المحاولة بعد قليل أو التواصل معنا "
-                            "مباشرة عبر زر الواتساب بالأعلى."
+                    except Exception as exc:
+                        logging.warning(
+                            "Gemini processing failed: %s",
+                            safe_error_summary(exc),
                         )
 
-                        message_placeholder.markdown(full_text)
+                # === فشل جميع المحاولات ===
+                if not success:
 
-                    else:
-                        # فحص برمجي للأسعار الواردة في رد النموذج ومطابقتها بالمخزون.
-                        try:
-                            price_check = sanitize_reply_prices(
-                                full_text,
-                                inventory_items,
-                            )
-                            if price_check.corrected:
-                                full_text = price_check.text
-                                message_placeholder.markdown(full_text)
-                        except Exception:
-                            logging.exception("Reply price sanitization failed")
+                    full_text = (
+                        "عذراً، يوجد ضغط مؤقت على الخادم الآن. "
+                        "يرجى المحاولة بعد قليل أو التواصل معنا "
+                        "مباشرة عبر زر الواتساب بالأعلى."
+                    )
 
-                    assistant_sources = kb_sources or [SHOP_CARD_SOURCE, SHEET_SOURCE]
-                    _render_used_sources(assistant_sources)
+                    message_placeholder.markdown(full_text)
 
-                    # === حفظ رد المساعد ===
-                    st.session_state.messages.append({
-                        "role": "assistant",
-                        "content": full_text,
-                        "sources": assistant_sources,
-                    })
+                else:
+                    # فحص برمجي للأسعار الواردة في رد النموذج ومطابقتها بالمخزون.
+                    try:
+                        price_check = sanitize_reply_prices(
+                            full_text,
+                            inventory_items,
+                        )
+                        if price_check.corrected:
+                            full_text = price_check.text
+                            message_placeholder.markdown(full_text)
+                    except Exception as exc:
+                        logging.warning(
+                            "Reply price sanitization failed: %s",
+                            safe_error_summary(exc),
+                        )
+
+                assistant_sources = kb_sources or [SHOP_CARD_SOURCE, SHEET_SOURCE]
+                _render_used_sources(assistant_sources)
+
+                # === حفظ رد المساعد ===
+                st.session_state.messages.append({
+                    "role": "assistant",
+                    "content": full_text,
+                    "sources": assistant_sources,
+                })
 
 
 # ==========================================

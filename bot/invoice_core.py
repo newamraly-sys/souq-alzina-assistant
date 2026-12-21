@@ -23,6 +23,8 @@ try:  # pragma: no cover - يُدار في بيئة التشغيل الفعلي�
 except Exception:  # pragma: no cover
     genai_types = None
 
+from shared_core import safe_error_summary
+
 
 # النموذج المجاني المتاح حالياً أولاً، ثم بقية النماذج كاحتياطي سريع.
 DEFAULT_VISION_MODELS = (
@@ -214,11 +216,11 @@ def parse_invoice_image(
                 return normalized, None
             last_err = "تعذر تطبيع بيانات الفاتورة."
         except Exception as e:
-            last_err = str(e) or type(e).__name__
+            last_err = safe_error_summary(e)
             print(
                 f"INVOICE_OCR_ERROR ({model_name}) "
-                f"elapsed={time.monotonic() - attempt_started:.2f}s:",
-                repr(e),
+                f"elapsed={time.monotonic() - attempt_started:.2f}s: "
+                f"{last_err}",
                 flush=True,
             )
             if "429" in last_err:
@@ -282,13 +284,13 @@ def forward_invoice_to_apps_script(
         with urlopen(req, timeout=max(2.0, effective_timeout)) as resp:
             body = resp.read().decode("utf-8", errors="replace").strip()
     except Exception as e:
-        error_detail = str(e)
+        error_detail = safe_error_summary(e)
         if hasattr(e, "read"):
             try:
                 error_detail += " | " + e.read().decode("utf-8", errors="replace")[:300]
             except Exception:
                 pass
-        print("APPS_SCRIPT_FORWARD_ERROR:", repr(e), flush=True)
+        print("APPS_SCRIPT_FORWARD_ERROR:", safe_error_summary(e), flush=True)
         return _forward_result(
             False, error_detail, items_count=items_count, raw=error_detail
         )
@@ -362,7 +364,7 @@ def check_webhook_health(webhook_url, timeout=8):
         with urlopen(req, timeout=timeout) as resp:
             body = resp.read().decode("utf-8", errors="replace").strip()
     except Exception as e:
-        detail = str(e)
+        detail = safe_error_summary(e)
         if hasattr(e, "read"):
             try:
                 detail += " | " + e.read().decode("utf-8", errors="replace")[:200]
@@ -428,7 +430,9 @@ def build_invoice_failure_help():
 
 def build_invoice_unexpected_error_reply(error):
     """رد احتياطي يرسل للمدير عند حدوث خطأ غير متوقع حتى لا يبقى دون نتيجة."""
-    detail = str(error or "").strip()[:300] or "سبب غير معروف"
+    detail = (
+        safe_error_summary(error, limit=300) if error is not None else "سبب غير معروف"
+    )
     return (
         "❌ حدث خطأ غير متوقع أثناء معالجة الفاتورة ولم يتم ترحيلها.\n"
         f"السبب التقني: {detail}\n\n"

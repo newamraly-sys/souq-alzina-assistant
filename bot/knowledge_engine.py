@@ -726,28 +726,94 @@ def clear_cache() -> None:
 # البحث BM25
 # ==========================================
 
+# كلمات وعبارات متابعة شائعة في اللهجة المصرية تدل على أن السؤال الحالي
+# يعتمد على سياق الرسائل السابقة حتى لو كان طويلاً.
+_FOLLOWUP_CUES = frozenset(
+    normalize_arabic(term)
+    for term in (
+        "طيب", "طب", "تمام", "ماشي", "كمان", "وكمان", "برضه", "بردو",
+        "وهل", "وكم", "وبكام", "وايه", "وإيه", "وازاي", "وبعدين", "بعدين",
+        "ده", "دي", "دا", "دول", "ديه", "كده", "كدا", "تاني",
+        "منه", "منها", "منهم", "فيه", "فيها", "فيهم", "عليه", "عليها",
+        "ليه", "ليها", "معاه", "معاها", "بتاع", "بتاعه", "بتاعتها",
+        "اللي", "الي", "ينفع",
+        "اعمل", "أعمل", "انضف", "أنضف", "نضف", "نظف", "نظفه", "اغسل",
+        "اغير", "أغير", "غيره", "اظبط", "أظبط", "ظبط",
+        "احط", "أحط", "اخلي", "أخلي", "اخليه", "أخليه",
+        "اجيبه", "أجيبه", "اجيب", "أجيب", "اشتري", "أشتري",
+        "اطعمي", "أطعمي", "اطعميه", "أطعميه", "اسقي", "أسقي",
+        "اديله", "أديله", "اده", "أده", "اعالج", "أعالج", "اعزل", "أعزل",
+        "انقله", "أنقله", "ازود", "أزود", "اقلل", "أقلل", "زود", "قلل",
+    )
+    if normalize_arabic(term)
+)
+
+_FOLLOWUP_PHRASES = tuple(
+    normalize_arabic(phrase)
+    for phrase in (
+        "اعمل ايه", "أعمل إيه", "أعمل ايه", "اعمل إيه",
+        "ايه تاني", "إيه تاني", "ايه تانى", "إيه تانى",
+        "اعمل ايه تاني", "أعمل إيه تاني",
+    )
+)
+
+
+def _has_followup_cue(norm_base: str) -> bool:
+    """هل تحتوي الرسالة على كلمة/عبارة متابعة صريحة تشير لسياق سابق؟"""
+    if not norm_base:
+        return False
+    for phrase in _FOLLOWUP_PHRASES:
+        if phrase and phrase in norm_base:
+            return True
+    for token in norm_base.split():
+        for variant in _token_variants(token):
+            if variant in _FOLLOWUP_CUES:
+                return True
+    return False
+
+
+def _is_followup_query(norm_base: str) -> bool:
+    """هل السؤال الحالي متابعة قصيرة أو يحتوي على إشارة ربط بالسياق السابق؟"""
+    if not norm_base:
+        return False
+    tokens = [t for t in norm_base.split() if t not in _STOPWORDS]
+    if len(tokens) <= 4 or len(norm_base) <= 30:
+        return True
+    return _has_followup_cue(norm_base)
+
+
 def _compose_query(query: Any, history: Optional[Sequence[Dict[str, Any]]] = None) -> str:
-    """دمج آخر رسائل المستخدم القصيرة لفهم الأسئلة المتابعة."""
+    """دمج آخر رسائل المستخدم لفهم الأسئلة المتابعة (حتى الطويلة منها)."""
     base = str(query or "").strip()
     if not base or not history:
         return base
     norm_base = normalize_arabic(base)
-    followup_tokens = [t for t in norm_base.split() if t not in _STOPWORDS]
-    # إذا كان السؤال الحالي قصيراً/متابعة، نضم آخر رسالتين للمستخدم.
-    if len(followup_tokens) <= 4 or len(norm_base) <= 30:
-        prior_user: List[str] = []
-        for msg in reversed(list(history)):
-            if not isinstance(msg, dict):
-                continue
-            if str(msg.get("role") or "").lower() != "user":
-                continue
-            content = str(msg.get("content") or "").strip()
-            if content and not content.startswith("[صورة"):
-                prior_user.append(content)
-            if len(prior_user) >= 2:
-                break
-        if prior_user:
-            return base + "\n" + "\n".join(reversed(prior_user))
+    explicit_cue = _has_followup_cue(norm_base)
+    if not explicit_cue and not _is_followup_query(norm_base):
+        return base
+    if not explicit_cue:
+        # سؤال قصير مكتمل بذاته ويذكر مجالاً/نوعاً صريحاً: لا نخلطه بسياق
+        # قديم قد يكون عن مجال مختلف (مثل سؤال جديد عن الكلب بعد حديث عن السمك).
+        base_domains = detect_domains(base) & _PRIMARY_DOMAINS
+        if base_domains:
+            return base
+
+    prior_user: List[str] = []
+    for msg in reversed(list(history)):
+        if not isinstance(msg, dict):
+            continue
+        if str(msg.get("role") or "").lower() not in ("user", "human"):
+            continue
+        content = str(msg.get("content") or "").strip()
+        if not content or content.startswith("[صورة"):
+            continue
+        if normalize_arabic(content) == norm_base:
+            continue
+        prior_user.append(content[:500])
+        if len(prior_user) >= 3:
+            break
+    if prior_user:
+        return base + "\n" + "\n".join(reversed(prior_user))
     return base
 
 

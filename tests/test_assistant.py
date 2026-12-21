@@ -6,7 +6,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import importlib.util
+import io
 import json
 import os
 import sys
@@ -167,6 +170,66 @@ class KnowledgeEngineTests(unittest.TestCase):
         self.assertEqual([c.heading for c in chunks], ["First", "Second"])
         self.assertEqual([c.chunk_id for c in chunks], ["doc#0", "doc#1"])
         self.assertEqual(chunks[0].sources[0].label(), "Src — Org")
+
+    def test_compose_query_long_followups(self):
+        history = [
+            {"role": "user", "content": "عندي حوض 60 لتر فيه سمك جوبي"},
+            {"role": "assistant", "content": "تمام، الجوبي يحتاج مياه مستقرة."},
+            {"role": "user", "content": "الفلتر الخارجي صوته عالي شوية"},
+            {"role": "assistant", "content": "جرّب تشحيم العمود أو تنظيف الريشة."},
+            {"role": "user", "content": "المية عكرة شوية بعد الأكل"},
+            {"role": "assistant", "content": "قلل كمية الطعام وراقب الأمونيا."},
+        ]
+        followup = (
+            "طب لو حوض السمك بقت فيه أمونيا عالية بعد ما غيرت الفلتر "
+            "أعمل إيه بالتفصيل؟"
+        )
+        composed = ke._compose_query(followup, history)
+        self.assertIn(followup, composed)
+        self.assertIn("المية عكرة شوية بعد الأكل", composed)
+        self.assertIn("الفلتر الخارجي صوته عالي شوية", composed)
+        self.assertIn("عندي حوض 60 لتر فيه سمك جوبي", composed)
+
+        # سؤال جديد طويل ومكتمل بذاته يذكر مجالاً صريحاً لا يُخلط بالسياق القديم.
+        fresh = "الكلب عنده ضربة شمس، إيه الإسعاف الأولي الصحيح؟"
+        self.assertEqual(ke._compose_query(fresh, history), fresh)
+        self.assertEqual(ke._compose_query(followup, None), followup)
+
+        text, result = ke.build_knowledge_prompt(
+            followup,
+            max_chars=5000,
+            max_chunks=4,
+            history=history,
+        )
+        self.assertTrue(result.found)
+        self.assertIn("fish", result.domains)
+        self.assertIn("الأمونيا", text)
+
+    def test_conversation_retrieval_after_many_turns(self):
+        turns = [
+            ("عندي قط مش بيتبول", "دي حالة طوارئ، اتجه للطبيب فوراً."),
+            ("القط عنده انسداد في مجرى البول؟", "نعم قد يكون انسداداً خطيراً."),
+            ("هل الانسداد خطر على القط؟", "نعم قد يهدد الحياة دون علاج عاجل."),
+            ("ايه أعراض الانسداد التانية عند القط؟", "قلة التبول والألم."),
+            ("هل ممكن القط يتعافى من الانسداد؟", "مع العلاج العاجل نعم."),
+            ("ايه اللي أعمله في البيت لحد ما أروح للطبيب؟", "لا تضغط على البطن."),
+            ("هل القط بعد الانسداد يحتاج حمية خاصة؟", "نعم غالباً طعاماً خاصاً."),
+            ("ايه نوع الأكل المناسب للقط بعد الانسداد؟", "اسأل الطبيب عن طعام طبي."),
+        ]
+        history = []
+        for user_text, assistant_text in turns:
+            history.append({"role": "user", "content": user_text})
+            history.append({"role": "assistant", "content": assistant_text})
+
+        text, result = ke.build_knowledge_prompt(
+            "طب اعمل ايه؟",
+            max_chars=5000,
+            max_chunks=4,
+            history=history,
+        )
+        self.assertTrue(result.found)
+        self.assertIn("cats", result.domains)
+        self.assertIn("انسداد", text)
 
     def test_index_rejects_outside_paths_and_unreviewed_docs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -411,6 +474,62 @@ class GuardTests(unittest.TestCase):
         self.assertIn("السلاحف", turtle_reply)
         self.assertIn("لا تُباع حية", turtle_reply)
 
+    def test_guards_use_history_and_skip_repeated_welcome(self):
+        first_fish = sc.build_live_fish_reply(ITEMS, "201063512728", "بكام الجوبي؟")
+        self.assertIn("أهلاً بك", first_fish)
+
+        prior_history = [
+            {"role": "user", "content": "عندكم سمك فايتر؟"},
+            {"role": "assistant", "content": "نعم متوفر."},
+        ]
+        follow_fish = sc.build_live_fish_reply(
+            ITEMS,
+            "201063512728",
+            "بكام؟",
+            history=prior_history,
+        )
+        self.assertNotIn("أهلاً بك", follow_fish)
+        self.assertIn("فايتر", follow_fish)
+        self.assertNotIn("جوبي", follow_fish)
+
+        birds_with_extra = ITEMS + [make_item("كناري أصفر", "طيور زينة حية", 250)]
+        follow_bird = sc.build_live_bird_reply(
+            birds_with_extra,
+            "201063512728",
+            "بكام؟",
+            history=[
+                {"role": "user", "content": "عندكم كناري؟"},
+                {"role": "assistant", "content": "نعم."},
+            ],
+        )
+        self.assertNotIn("أهلاً بك", follow_bird)
+        self.assertIn("كناري أصفر", follow_bird)
+        self.assertNotIn("بادجي أزرق", follow_bird)
+
+        follow_food = sc.build_food_reply(
+            ITEMS,
+            "201063512728",
+            "بكام الدراي؟",
+            history=[
+                {"role": "user", "content": "عندكم طعام للقطط؟"},
+                {"role": "assistant", "content": "نعم."},
+            ],
+        )
+        self.assertNotIn("أهلاً بك", follow_food)
+        self.assertIn("دراي قطط", follow_food)
+
+        follow_no_sale = sc.build_no_sale_animal_reply(
+            ITEMS,
+            "201063512728",
+            "القطط للبيع؟",
+            history=[
+                {"role": "user", "content": "عندكم قطط؟"},
+                {"role": "assistant", "content": "للتبني فقط."},
+            ],
+        )
+        self.assertNotIn("أهلاً بك", follow_no_sale)
+        self.assertIn("للتبني فقط", follow_no_sale)
+
 
 class PolicyPromptTests(unittest.TestCase):
     def test_store_card_identity(self):
@@ -466,6 +585,37 @@ class PolicyPromptTests(unittest.TestCase):
         wa = ap.build_system_prompt("", channel="whatsapp", shop_whatsapp="201000000000")
         self.assertIn("https://wa.me/201000000000", wa)
         self.assertNotIn("https://wa.me/201063512728", wa)
+        self.assertNotIn("سياق المحادثة السابقة", wa)
+
+    def test_conversation_context_extracts_facts_and_prompt_section(self):
+        history = [
+            {"role": "user", "content": "عندي قط صغير عمره 3 شهور"},
+            {"role": "assistant", "content": "تمام، إيه اللي حصل؟"},
+            {"role": "user", "content": "الحوض 60 لتر"},
+            {"role": "assistant", "content": "مقاس مناسب."},
+            {"role": "user", "content": "ميزانيتي 500 جنيه"},
+            {"role": "assistant", "content": "تمام."},
+            {"role": "user", "content": "عنده اسهال ومش بياكل"},
+            {"role": "assistant", "content": "اتجه للطبيب."},
+        ]
+        context = ap.build_conversation_context(history)
+        self.assertIn("القطط", context)
+        self.assertIn("3 شهور", context)
+        self.assertIn("60 لتر", context)
+        self.assertIn("500 جنيه", context)
+        self.assertIn("إسهال", context)
+        self.assertIn("مش بياكل", context)
+
+        prompt = ap.build_system_prompt(
+            "مقطع تجريبي",
+            inventory_text="مخزون تجريبي",
+            channel="whatsapp",
+            conversation_context=context,
+        )
+        self.assertIn("سياق المحادثة السابقة", prompt)
+        self.assertIn("3 شهور", prompt)
+        self.assertEqual(ap.build_conversation_context([]), "")
+        self.assertEqual(ap.build_conversation_context(None), "")
 
 
 class PriceSanitizationTests(unittest.TestCase):
@@ -557,6 +707,56 @@ class _FakeUpstash:
         return {"result": self._exec(payload)}
 
 
+class InventoryPromptTests(unittest.TestCase):
+    def test_prompt_inventory_is_compact_and_relevant(self):
+        big_items = list(ITEMS) + [
+            make_item(
+                f"منتج تجريبي {i}",
+                "مستلزمات وإكسسوارات",
+                10 + i,
+                notes="ملاحظات طويلة " * 8,
+            )
+            for i in range(120)
+        ]
+        text = sc.build_prompt_inventory_text(
+            big_items,
+            "بكام الجوبي؟",
+            max_chars=sc.INVENTORY_PROMPT_MAX_CHARS,
+        )
+        self.assertLessEqual(len(text), sc.INVENTORY_PROMPT_MAX_CHARS)
+        self.assertIn("جوبي", text)
+        self.assertIn("15", text)
+        self.assertIn("إجمالي الأصناف المسجلة: 128", text)
+        self.assertIn("نسخة مرشّحة", text)
+
+        small = sc.build_prompt_inventory_text(big_items, "جوبي", max_chars=600)
+        self.assertLessEqual(len(small), 600)
+
+        empty = sc.build_prompt_inventory_text([], "جوبي")
+        self.assertIn("لا توجد قائمة أسعار ومخزون محدثة", empty)
+
+    def test_prompt_inventory_filters_animal_type_and_uses_history(self):
+        cat_text = sc.build_prompt_inventory_text(ITEMS, "بكام دراي القطط؟")
+        self.assertIn("دراي قطط", cat_text)
+        self.assertNotIn("دراي كلاب", cat_text)
+        self.assertNotIn("بادجي أزرق", cat_text)
+
+        follow_text = sc.build_prompt_inventory_text(
+            ITEMS,
+            "بكام الدراي؟",
+            history=[
+                {"role": "user", "content": "عندكم طعام للقطط الصغيرة؟"},
+                {"role": "assistant", "content": "متوفر دراي قطط."},
+            ],
+        )
+        self.assertIn("دراي قطط", follow_text)
+        self.assertNotIn("دراي كلاب", follow_text)
+
+        catalog_text = sc.build_prompt_inventory_text(ITEMS, "إيه المتوفر اليوم؟")
+        self.assertIn("جوبي", catalog_text)
+        self.assertIn("بادجي أزرق", catalog_text)
+
+
 class ConversationStoreTests(unittest.TestCase):
     def setUp(self):
         cs.reset_conversation_store()
@@ -571,11 +771,20 @@ class ConversationStoreTests(unittest.TestCase):
             store.append_exchange(key, f"سؤال {i}", f"رد {i}")
 
         history = store.get_history(key)
-        self.assertEqual(len(history), 10)
-        self.assertEqual(history[0], {"role": "user", "content": "سؤال 1"})
+        self.assertEqual(len(history), 12)
+        self.assertEqual(history[0], {"role": "user", "content": "سؤال 0"})
         self.assertEqual(history[-1], {"role": "assistant", "content": "رد 5"})
         self.assertEqual(len(store.get_history(key, limit=4)), 4)
         self.assertEqual(store.get_history(key, limit=0), [])
+
+        # الحد الافتراضي الموسع: آخر 24 رسالة (12 تبادلاً).
+        for i in range(6, 16):
+            store.append_exchange(key, f"سؤال {i}", f"رد {i}")
+        expanded = store.get_history(key)
+        self.assertEqual(len(expanded), cs.DEFAULT_MAX_MESSAGES)
+        self.assertEqual(len(expanded), 24)
+        self.assertEqual(expanded[0], {"role": "user", "content": "سؤال 4"})
+        self.assertEqual(expanded[-1], {"role": "assistant", "content": "رد 15"})
 
         self.assertEqual(store.backend, "memory")
         ping = store.ping()
@@ -637,6 +846,50 @@ class ConversationStoreTests(unittest.TestCase):
         for msg in cleaned:
             self.assertLessEqual(len(msg["content"]), 9)
 
+    def test_select_recent_messages_window_and_minimum(self):
+        history = []
+        for i in range(15):
+            history.append({"role": "user", "content": f"سؤال رقم {i} عن الحوض"})
+            history.append({"role": "assistant", "content": f"رد رقم {i} على السؤال"})
+
+        selected = cs.select_recent_messages(
+            history,
+            max_messages=21,
+            max_chars=8000,
+            min_messages=4,
+        )
+        self.assertLessEqual(len(selected), 21)
+        self.assertEqual(selected[0]["role"], "user")
+        self.assertEqual(selected[-1]["role"], "assistant")
+        self.assertEqual(selected[-2]["content"], "سؤال رقم 14 عن الحوض")
+        self.assertNotIn("سؤال رقم 0 عن الحوض", [m["content"] for m in selected])
+
+        # حتى لو ضاقت ميزانية الأحرف تبقى آخر 4 رسائل على الأقل.
+        long_history = []
+        for i in range(5):
+            long_history.append({"role": "user", "content": "س" * 400 + str(i)})
+            long_history.append({"role": "assistant", "content": "ر" * 400 + str(i)})
+        tight = cs.select_recent_messages(
+            long_history,
+            max_messages=10,
+            max_chars=600,
+            min_messages=4,
+            max_message_chars=500,
+        )
+        self.assertEqual(len(tight), 4)
+        self.assertEqual(tight[0]["role"], "user")
+        self.assertEqual(tight[-1]["content"], "ر" * 400 + "4")
+
+        # لا نبدأ النافذة برد مساعد يتيم.
+        orphan = cs.select_recent_messages(
+            [
+                {"role": "assistant", "content": "رد يتيم"},
+                {"role": "user", "content": "سؤال"},
+                {"role": "assistant", "content": "رد"},
+            ]
+        )
+        self.assertEqual([m["role"] for m in orphan], ["user", "assistant"])
+
     def test_make_chat_key_is_hashed(self):
         key = cs.make_chat_key("whatsapp_vercel", "201063512728")
         expected_digest = hashlib.sha256("201063512728".encode("utf-8")).hexdigest()[:20]
@@ -659,15 +912,15 @@ class ConversationStoreTests(unittest.TestCase):
             store.append_exchange(key, f"u{i}", f"a{i}")
 
         stored = fake.lists[key]
-        self.assertEqual(len(stored), 10)
+        self.assertEqual(len(stored), 12)
         contents = [json.loads(raw) for raw in stored]
-        self.assertEqual(contents[0], {"role": "user", "content": "u1"})
+        self.assertEqual(contents[0], {"role": "user", "content": "u0"})
         self.assertEqual(contents[-1], {"role": "assistant", "content": "a5"})
         self.assertEqual(fake.expires[key], str(48 * 60 * 60))
 
         history = store.get_history(key)
-        self.assertEqual(len(history), 10)
-        self.assertEqual(history[0]["content"], "u1")
+        self.assertEqual(len(history), 12)
+        self.assertEqual(history[0]["content"], "u0")
         self.assertEqual(history[-1]["content"], "a5")
 
         ping = store.ping()
@@ -712,6 +965,109 @@ class ConversationStoreTests(unittest.TestCase):
             self.assertEqual(store.backend, "memory")
             self.assertTrue(store.ping()["ok"])
         cs.reset_conversation_store()
+
+
+class _FakeGeminiResponse:
+    def __init__(self, text):
+        self.text = text
+
+
+class _FakeGeminiModels:
+    def __init__(self, text):
+        self.text = text
+        self.calls = []
+
+    def generate_content(self, **kwargs):
+        self.calls.append(kwargs)
+        return _FakeGeminiResponse(self.text)
+
+
+class _FakeGeminiClient:
+    def __init__(self, text):
+        self.models = _FakeGeminiModels(text)
+
+
+class _FailingGroq:
+    def __init__(self, secret):
+        self.secret = secret
+        self.chat = self
+        self.completions = self
+
+    def create(self, **kwargs):
+        raise RuntimeError(f"Bearer {self.secret} unauthorized")
+
+
+def _load_entrypoint(module_name, rel_path):
+    spec = importlib.util.spec_from_file_location(module_name, ROOT / rel_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class BotFallbackTests(unittest.TestCase):
+    def test_whatsapp_bot_uses_gemini_when_groq_missing(self):
+        wb = _load_entrypoint("test_whatsapp_bot_missing_groq", "whatsapp_bot.py")
+        fake = _FakeGeminiClient("إجابة احتياطية من Gemini.")
+        with mock.patch.object(wb, "groq_client", None), mock.patch.object(
+            wb, "gemini_client", fake
+        ), mock.patch.object(
+            wb, "build_gemini_http_options", return_value=None
+        ), mock.patch.object(
+            wb, "refresh_inventory_cache", lambda *a, **k: None
+        ):
+            reply = wb.generate_ai_reply("إيه أفضل سمك لحوض صغير؟", history=[])
+        self.assertEqual(reply, "إجابة احتياطية من Gemini.")
+        self.assertEqual(fake.models.calls[0]["model"], "gemini-3.5-flash-lite")
+
+    def test_whatsapp_bot_falls_back_when_groq_fails_without_leaking_secret(self):
+        wb = _load_entrypoint("test_whatsapp_bot_failing_groq", "whatsapp_bot.py")
+        secret = "sk-secret-token-123456"
+        fake = _FakeGeminiClient("رد Gemini بعد فشل Groq.")
+        output = io.StringIO()
+        with mock.patch.object(wb, "groq_client", _FailingGroq(secret)), mock.patch.object(
+            wb, "gemini_client", fake
+        ), mock.patch.object(
+            wb, "build_gemini_http_options", return_value=None
+        ), mock.patch.object(
+            wb, "refresh_inventory_cache", lambda *a, **k: None
+        ), contextlib.redirect_stdout(output):
+            reply = wb.generate_ai_reply("إيه أفضل سمك لحوض صغير؟", history=[])
+        self.assertEqual(reply, "رد Gemini بعد فشل Groq.")
+        self.assertIn("GROQ_FAIL", output.getvalue())
+        self.assertNotIn(secret, output.getvalue())
+
+    def test_vercel_bot_uses_gemini_when_groq_missing_or_failing(self):
+        idx = _load_entrypoint("test_vercel_bot_mod", "bot/api/index.py")
+        fake = _FakeGeminiClient("رد Gemini من فيركل.")
+        with mock.patch.object(idx, "groq_client", None), mock.patch.object(
+            idx, "gemini_client", fake
+        ), mock.patch.object(
+            idx, "build_gemini_http_options", return_value=None
+        ), mock.patch.object(
+            idx, "refresh_inventory_cache", lambda *a, **k: None
+        ):
+            reply = idx.generate_ai_reply("إيه أفضل سمك لحوض صغير؟", history=[])
+        self.assertEqual(reply, "رد Gemini من فيركل.")
+        self.assertEqual(fake.models.calls[0]["model"], "gemini-3.5-flash-lite")
+
+        secret = "sk-secret-token-654321"
+        fake2 = _FakeGeminiClient("رد Gemini الثاني.")
+        output = io.StringIO()
+        with mock.patch.object(
+            idx, "groq_client", _FailingGroq(secret)
+        ), mock.patch.object(
+            idx, "WORKING_GROQ_MODEL", "llama-3.3-70b-versatile"
+        ), mock.patch.object(
+            idx, "gemini_client", fake2
+        ), mock.patch.object(
+            idx, "build_gemini_http_options", return_value=None
+        ), mock.patch.object(
+            idx, "refresh_inventory_cache", lambda *a, **k: None
+        ), contextlib.redirect_stdout(output):
+            reply2 = idx.generate_ai_reply("إيه أفضل سمك لحوض صغير؟", history=[])
+        self.assertEqual(reply2, "رد Gemini الثاني.")
+        self.assertIn("GROQ_FAIL", output.getvalue())
+        self.assertNotIn(secret, output.getvalue())
 
 
 class EntryPointSmokeTests(unittest.TestCase):
@@ -770,6 +1126,113 @@ class EntryPointSmokeTests(unittest.TestCase):
         self.assertLess(history_pos, container_pos)
         self.assertLess(container_pos, input_pos)
         self.assertLess(input_pos, reply_pos)
+
+    def test_app_gemini_fallback_is_outside_groq_block(self):
+        app_src = (ROOT / "app.py").read_text(encoding="utf-8")
+        lines = app_src.splitlines()
+        groq_idx = next(
+            i for i, line in enumerate(lines) if line.strip() == "if groq_client:"
+        )
+        gemini_idx = next(
+            i
+            for i, line in enumerate(lines)
+            if "if not success and gemini_client:" in line
+        )
+
+        def indent(line):
+            return len(line) - len(line.lstrip(" "))
+
+        self.assertEqual(indent(lines[gemini_idx]), indent(lines[groq_idx]))
+        self.assertGreater(gemini_idx, groq_idx)
+        for needle in (
+            "_GEMINI_FALLBACK_MODELS",
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "safe_error_summary",
+            "build_prompt_inventory_text",
+            "select_recent_messages",
+            "build_conversation_context",
+        ):
+            self.assertIn(needle, app_src)
+
+    def test_streamlit_app_remembers_8_turns_and_falls_back_to_gemini(self):
+        from streamlit.testing.v1 import AppTest
+        import google.genai as genai
+
+        class _Chunk:
+            def __init__(self, text):
+                self.text = text
+
+        class _FakeModels:
+            def __init__(self):
+                self.calls = []
+
+            def generate_content_stream(self, **kwargs):
+                self.calls.append(kwargs)
+                return iter([_Chunk("رد تجريبي من Gemini.")])
+
+        class _FakeClient:
+            instances = []
+
+            def __init__(self, api_key=None):
+                self.models = _FakeModels()
+                _FakeClient.instances.append(self)
+
+        questions = [
+            "عندي حوض 60 لتر فيه سمك جوبي، إزاي أظبط درجة الحرارة؟",
+            "وإيه أفضل نوع فلتر للحوض ده؟",
+            "كل قد إيه أعمل تغيير للمية؟",
+            "السمك عندي بيخرم أنفه، إيه السبب؟",
+            "طب أعمل إيه عشان أعالج المشكلة دي في البيت؟",
+            "وإيه أعراض داء النقط البيضاء؟",
+            "إيه أفضل سمك لحوض صغير؟",
+            "وإزاي أمنع الأمونيا ترتفع تاني؟",
+        ]
+        _FakeClient.instances = []
+        with mock.patch.dict(
+            os.environ,
+            {"GROQ_API_KEY": "", "GEMINI_API_KEY": "fake-gemini-key"},
+        ), mock.patch.object(genai, "Client", _FakeClient):
+            at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+            at.run()
+            self.assertFalse([str(e.value) for e in at.exception])
+            for question in questions:
+                at.chat_input[0].set_value(question).run()
+                self.assertFalse([str(e.value) for e in at.exception])
+
+        messages = at.session_state.messages
+        self.assertEqual(len(messages), 16)
+        self.assertEqual(messages[0]["content"], questions[0])
+        self.assertEqual(messages[-1]["content"], "رد تجريبي من Gemini.")
+
+        last_call = _FakeClient.instances[-1].models.calls[-1]
+        self.assertEqual(last_call["model"], "gemini-3.5-flash-lite")
+        contents = last_call["contents"]
+        self.assertEqual(len(contents), 15)
+        self.assertIn(questions[0], contents[0].parts[0].text)
+        self.assertIn(questions[-1], contents[-1].parts[0].text)
+        system_instruction = last_call["config"].system_instruction
+        self.assertIn("سياق المحادثة السابقة", system_instruction)
+        self.assertIn("النقط البيضاء", system_instruction)
+        self.assertIn("لا توجد قائمة أسعار ومخزون محدثة", system_instruction)
+        self.assertLess(len(system_instruction), 15000)
+
+    def test_whatsapp_entrypoints_use_expanded_context_and_safe_logging(self):
+        for rel in ("whatsapp_bot.py", "bot/api/index.py"):
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            for needle in (
+                "build_prompt_inventory_text",
+                "select_recent_messages",
+                "build_conversation_context",
+                "safe_error_summary",
+                "DEFAULT_MAX_MESSAGES",
+                "DEFAULT_MODEL_HISTORY_MESSAGES",
+                "INVENTORY_PROMPT_MAX_CHARS",
+            ):
+                self.assertIn(needle, src, f"{rel}: {needle}")
+            self.assertNotIn("limit=10", src, rel)
+            self.assertNotIn("max_chars=7500", src, rel)
 
 
 if __name__ == "__main__":

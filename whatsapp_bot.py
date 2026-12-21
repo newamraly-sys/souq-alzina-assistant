@@ -21,10 +21,12 @@ if str(_BOT_DIR) not in sys.path:
 
 from shared_core import (  # noqa: E402
     DEFAULT_SHOP_WHATSAPP,
+    INVENTORY_PROMPT_MAX_CHARS,
     build_food_reply,
     build_live_bird_reply,
     build_live_fish_reply,
     build_no_sale_animal_reply,
+    build_prompt_inventory_text,
     classify_question,
     format_inventory_text,
     get_egypt_today,
@@ -36,17 +38,24 @@ from shared_core import (  # noqa: E402
     normalize_msisdn,
     parse_inventory_csv,
     prioritize_live_fish,
+    safe_error_summary,
     verify_meta_signature,
 )
 from knowledge_engine import build_knowledge_prompt  # noqa: E402
 from assistant_policy import (  # noqa: E402
+    build_conversation_context,
     build_system_prompt as build_policy_system_prompt,
     sanitize_reply_prices,
 )
 from conversation_store import (  # noqa: E402
-    clean_history,
+    DEFAULT_MAX_MESSAGES,
+    DEFAULT_MODEL_HISTORY_MAX_CHARS,
+    DEFAULT_MODEL_HISTORY_MESSAGE_CHARS,
+    DEFAULT_MODEL_HISTORY_MESSAGES,
+    DEFAULT_MODEL_HISTORY_MIN_MESSAGES,
     get_conversation_store,
     make_chat_key,
+    select_recent_messages,
 )
 from invoice_core import (  # noqa: E402
     build_gemini_http_options,
@@ -117,7 +126,7 @@ def refresh_inventory_cache(force=False):
         INVENTORY_CACHE["updated_at"] = now
         INVENTORY_CACHE["ts"] = now
     except Exception as e:
-        print("INVENTORY_FETCH_ERROR:", repr(e), flush=True)
+        print("INVENTORY_FETCH_ERROR:", safe_error_summary(e), flush=True)
         # نبقي آخر نسخة سليمة (إن وُجدت) ونمنع إعادة المحاولة مع كل رسالة خلال فترة الكاش.
         INVENTORY_CACHE["ts"] = now
         if not INVENTORY_CACHE["text"]:
@@ -154,7 +163,7 @@ def log_question_to_sheet(question_text, has_image=False):
     except Exception:
         pass
 
-def select_relevant_knowledge(user_query, max_chars=4500, history=None):
+def select_relevant_knowledge(user_query, max_chars=4000, history=None):
     """استرجاع المقاطع الموثوقة من قاعدة المعرفة الجديدة (مع ترويسة المصادر)."""
     return build_knowledge_prompt(
         user_query,
@@ -164,7 +173,13 @@ def select_relevant_knowledge(user_query, max_chars=4500, history=None):
     )
 
 
-def build_system_prompt(knowledge_text, inventory_text=None, *, has_image=False):
+def build_system_prompt(
+    knowledge_text,
+    inventory_text=None,
+    *,
+    has_image=False,
+    conversation_context=None,
+):
     """موجّه النظام الموحد من السياسة المشتركة لقناة واتساب."""
     if inventory_text is None:
         _, inventory_text = get_inventory_snapshot()
@@ -174,6 +189,7 @@ def build_system_prompt(knowledge_text, inventory_text=None, *, has_image=False)
         channel="whatsapp",
         has_image=has_image,
         shop_whatsapp=MAIN_SHOP_WHATSAPP,
+        conversation_context=conversation_context,
     )
 
 
@@ -193,19 +209,30 @@ def _get_direct_guard_reply(prompt, img_bytes, history=None):
         return None
     items, _ = get_inventory_snapshot()
     if is_live_fish_intent(prompt):
-        return build_live_fish_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+        return build_live_fish_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     if is_live_bird_intent(prompt):
-        return build_live_bird_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+        return build_live_bird_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     if is_food_query_intent(prompt):
         return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     if is_no_sale_animal_intent(prompt):
-        return build_no_sale_animal_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+        return build_no_sale_animal_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     return None
+
+
+def _model_history_window(history):
+    """نافذة سجل النموذج الموسعة (حتى 21 رسالة/~8000 حرف مع آخر 4 على الأقل)."""
+    return select_recent_messages(
+        history,
+        max_messages=DEFAULT_MODEL_HISTORY_MESSAGES,
+        max_chars=DEFAULT_MODEL_HISTORY_MAX_CHARS,
+        min_messages=DEFAULT_MODEL_HISTORY_MIN_MESSAGES,
+        max_message_chars=DEFAULT_MODEL_HISTORY_MESSAGE_CHARS,
+    )
 
 
 def _groq_history_messages(history):
     messages = []
-    for item in clean_history(history, limit=10, max_chars=800):
+    for item in _model_history_window(history):
         messages.append({
             "role": "assistant" if item["role"] == "assistant" else "user",
             "content": item["content"],
@@ -215,7 +242,7 @@ def _groq_history_messages(history):
 
 def _gemini_history_contents(history):
     contents = []
-    for item in clean_history(history, limit=10, max_chars=800):
+    for item in _model_history_window(history):
         role = "model" if item["role"] == "assistant" else "user"
         contents.append(
             types.Content(
@@ -248,14 +275,21 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None, history=None):
 
     kb_text, _ = select_relevant_knowledge(
         prompt + (" صورة تشخيص مرض طحالب" if img_bytes else ""),
-        max_chars=4500,
+        max_chars=4000,
         history=history,
     )
-    _, inv_text = get_inventory_snapshot()
+    items, inv_text = get_inventory_snapshot()
+    prompt_inventory_text = build_prompt_inventory_text(
+        items,
+        prompt,
+        history=history,
+        max_chars=INVENTORY_PROMPT_MAX_CHARS,
+    )
     sys_prompt = build_system_prompt(
         kb_text,
-        inventory_text=inv_text,
+        inventory_text=prompt_inventory_text,
         has_image=bool(img_bytes),
+        conversation_context=build_conversation_context(history),
     )
 
     if groq_client:
@@ -263,7 +297,11 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None, history=None):
             models = (
                 ["qwen/qwen3.8-27b"]
                 if img_bytes
-                else ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"]
+                else [
+                    "llama-3.3-70b-versatile",
+                    "openai/gpt-oss-120b",
+                    "llama-3.1-8b-instant",
+                ]
             )
             history_msgs = _groq_history_messages(history)
             for m in models:
@@ -289,10 +327,11 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None, history=None):
                         return _sanitize_model_reply(
                             resp.choices[0].message.content.strip()
                         )
-                except Exception:
+                except Exception as e:
+                    print(f"GROQ_FAIL ({m}): {safe_error_summary(e)}", flush=True)
                     continue
-        except Exception:
-            pass
+        except Exception as e:
+            print("GROQ_PROCESSING_FAIL:", safe_error_summary(e), flush=True)
 
     if gemini_client:
         history_contents = _gemini_history_contents(history)
@@ -317,7 +356,8 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None, history=None):
                 )
                 if resp.text:
                     return _sanitize_model_reply(resp.text.strip())
-            except Exception:
+            except Exception as e:
+                print(f"GEMINI_FAIL ({m}): {safe_error_summary(e)}", flush=True)
                 continue
 
     return f"أهلاً بك في محل «سوق الزينة» 🐠\nيوجد ضغط مؤقت الآن، يمكنك التواصل مباشرة مع الإدارة هنا:\nhttps://wa.me/{MAIN_SHOP_WHATSAPP}"
@@ -344,14 +384,14 @@ def send_whatsapp_text(to_number, text):
         with urlopen(req, timeout=12) as _:
             pass
     except Exception as e:
-        print("WhatsApp send error:", e)
+        print("WhatsApp send error:", safe_error_summary(e), flush=True)
 
 def _load_whatsapp_history(sender, channel="whatsapp_render"):
-    """قراءة آخر 10 رسائل للمحادثة من Upstash (أو البديل المؤقت) دون كشف أي مفاتيح."""
+    """قراءة آخر 24 رسالة للمحادثة من Upstash (أو البديل المؤقت) دون كشف أي مفاتيح."""
     try:
         store = get_conversation_store()
         chat_key = make_chat_key(channel, sender)
-        return store, chat_key, store.get_history(chat_key, limit=10)
+        return store, chat_key, store.get_history(chat_key, limit=DEFAULT_MAX_MESSAGES)
     except Exception:
         return None, "", []
 
@@ -418,7 +458,7 @@ def handle_invoice_async(sender, media_id):
             )
         send_whatsapp_text(sender, result.get("reply") or "تعذرت معالجة الفاتورة.")
     except Exception as inv_err:
-        print("INVOICE_PROCESSING_ERROR:", repr(inv_err), flush=True)
+        print("INVOICE_PROCESSING_ERROR:", safe_error_summary(inv_err), flush=True)
         try:
             send_whatsapp_text(
                 sender, build_invoice_unexpected_error_reply(inv_err)
@@ -588,7 +628,7 @@ def receive_webhook():
                                 daemon=True,
                             ).start()
     except Exception as e:
-        print("Webhook error:", e)
+        print("Webhook error:", safe_error_summary(e), flush=True)
     return jsonify({"status": "ok"}), 200
 
 if __name__ == "__main__":

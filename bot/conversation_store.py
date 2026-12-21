@@ -1,4 +1,4 @@
-"""ذاكرة محادثات واتساب قصيرة المدى (آخر 10 رسائل لمدة 48 ساعة).
+"""ذاكرة محادثات واتساب قصيرة المدى (آخر 24 رسالة لمدة 48 ساعة).
 
 - تستخدم Upstash Redis عبر REST عند ضبط ``UPSTASH_REDIS_REST_URL`` و
   ``UPSTASH_REDIS_REST_TOKEN``.
@@ -20,8 +20,14 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 DEFAULT_TTL_SECONDS = 48 * 60 * 60  # 48 ساعة
-DEFAULT_MAX_MESSAGES = 10
+DEFAULT_MAX_MESSAGES = 24
 DEFAULT_MAX_MESSAGE_CHARS = 1500
+# حدود نافذة المحادثة المرسلة للنموذج (حتى 21 رسالة و~8000 حرف، مع
+# الاحتفاظ بآخر 4 رسائل على الأقل حتى لا يضيع سياق المتابعة القريب).
+DEFAULT_MODEL_HISTORY_MESSAGES = 21
+DEFAULT_MODEL_HISTORY_MAX_CHARS = 8000
+DEFAULT_MODEL_HISTORY_MIN_MESSAGES = 4
+DEFAULT_MODEL_HISTORY_MESSAGE_CHARS = 1500
 _REDIS_KEY_PREFIX = "souq_alzina:chat"
 
 
@@ -74,6 +80,104 @@ def clean_history(
     if limit <= 0:
         return []
     return normalized[-limit:]
+
+
+def select_recent_messages(
+    history: Optional[Iterable[Any]],
+    *,
+    max_messages: int = DEFAULT_MODEL_HISTORY_MESSAGES,
+    max_chars: int = DEFAULT_MODEL_HISTORY_MAX_CHARS,
+    min_messages: int = DEFAULT_MODEL_HISTORY_MIN_MESSAGES,
+    max_message_chars: int = DEFAULT_MODEL_HISTORY_MESSAGE_CHARS,
+) -> List[Dict[str, str]]:
+    """اختيار نافذة المحادثة المرسلة للنموذج مع الحفاظ على السياق.
+
+    - يحافظ على آخر ``min_messages`` رسائل على الأقل حتى لو تجاوزت ميزانية
+      الأحرف (مع تقييد طول كل رسالة على حدة).
+    - يضيف الأدوار الأقدم من الأحدث للأقدم ضمن حد الرسائل وحد الأحرف.
+    - يبدأ النافذة برسالة مستخدم كلما أمكن حتى لا تبدأ المحادثة برد مساعد.
+    """
+    if not history:
+        return []
+
+    normalized: List[Dict[str, str]] = []
+    for msg in history:
+        if not isinstance(msg, dict):
+            continue
+        item = normalize_message(
+            msg.get("role"),
+            msg.get("content"),
+            max_chars=max_message_chars,
+        )
+        if item is not None:
+            normalized.append(item)
+    if not normalized:
+        return []
+
+    try:
+        max_messages = max(1, int(max_messages))
+    except (TypeError, ValueError):
+        max_messages = DEFAULT_MODEL_HISTORY_MESSAGES
+    try:
+        max_chars = max(1, int(max_chars))
+    except (TypeError, ValueError):
+        max_chars = DEFAULT_MODEL_HISTORY_MAX_CHARS
+    try:
+        min_messages = max(1, int(min_messages))
+    except (TypeError, ValueError):
+        min_messages = DEFAULT_MODEL_HISTORY_MIN_MESSAGES
+    min_messages = min(min_messages, max_messages)
+
+    # تجميع الرسائل في أدوار تبدأ برسالة المستخدم (نتجاهل أي رد مساعد يتيم في البداية).
+    groups: List[List[Dict[str, str]]] = []
+    current_group: Optional[List[Dict[str, str]]] = None
+    for item in normalized:
+        if item["role"] == "user":
+            if current_group:
+                groups.append(current_group)
+            current_group = [item]
+        elif current_group is not None:
+            current_group.append(item)
+    if current_group:
+        groups.append(current_group)
+
+    if not groups:
+        # سجل بلا رسائل مستخدم (حالة نادرة): نأخذ آخر الرسائل ضمن الحدود.
+        selected = normalized[-max_messages:]
+        total = 0
+        kept_reversed: List[Dict[str, str]] = []
+        for item in reversed(selected):
+            if kept_reversed and total + len(item["content"]) > max_chars:
+                break
+            kept_reversed.append(item)
+            total += len(item["content"])
+        return list(reversed(kept_reversed))
+
+    selected_groups: List[List[Dict[str, str]]] = []
+    total_messages = 0
+    total_chars = 0
+    for group in reversed(groups):
+        group_messages = len(group)
+        group_chars = sum(len(m["content"]) for m in group)
+        if selected_groups:
+            if total_messages + group_messages > max_messages:
+                break
+            if (
+                total_chars + group_chars > max_chars
+                and total_messages >= min_messages
+            ):
+                break
+        selected_groups.append(group)
+        total_messages += group_messages
+        total_chars += group_chars
+        if total_messages >= max_messages:
+            break
+
+    selected = [m for group in reversed(selected_groups) for m in group]
+    if len(selected) > max_messages:
+        # لا يحدث عادةً لأن كل دور يبدأ برسالة مستخدم، لكنه حماية إضافية.
+        selected = selected[-max_messages:]
+    return selected
 
 
 def make_chat_key(channel: str, sender_id: Any) -> str:
@@ -233,7 +337,7 @@ class ConversationStore:
             return self._memory_get(key)[-limit_int:]
 
     def append_messages(self, key: str, messages: Iterable[Any]) -> None:
-        """إضافة رسائل إلى المحادثة مع تثبيت آخر 10 رسائل وتجديد مدة 48 ساعة."""
+        """إضافة رسائل إلى المحادثة مع تثبيت آخر ``max_messages`` رسالة وتجديد مدة 48 ساعة."""
         key = str(key or "").strip()
         if not key:
             return
@@ -351,6 +455,10 @@ __all__ = [
     "ConversationStore",
     "DEFAULT_MAX_MESSAGES",
     "DEFAULT_MAX_MESSAGE_CHARS",
+    "DEFAULT_MODEL_HISTORY_MAX_CHARS",
+    "DEFAULT_MODEL_HISTORY_MESSAGES",
+    "DEFAULT_MODEL_HISTORY_MESSAGE_CHARS",
+    "DEFAULT_MODEL_HISTORY_MIN_MESSAGES",
     "DEFAULT_TTL_SECONDS",
     "clean_history",
     "get_conversation_store",
@@ -358,4 +466,5 @@ __all__ = [
     "normalize_message",
     "reset_conversation_store",
     "sanitize_message_content",
+    "select_recent_messages",
 ]

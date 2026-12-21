@@ -54,6 +54,37 @@ def get_egypt_today():
     return datetime.now(EGYPT_TZ).date()
 
 
+def safe_error_summary(exc, limit=180):
+    """ملخص آمن لخطأ النموذج للسجلات: النوع والحالة والرسالة بعد حجب أي مفاتيح."""
+    if exc is None:
+        return "UnknownError"
+    name = type(exc).__name__
+    status = getattr(exc, "status_code", None)
+    if not status:
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+    message = " ".join(str(exc or "").split())
+    message = re.sub(
+        r"(?i)(bearer\s+|api[_-]?key\s*[=:]\s*|authorization\s*[=:]\s*|token\s*[=:]\s*)"
+        r"[A-Za-z0-9_\-\.]{6,}",
+        r"\1[redacted]",
+        message,
+    )
+    try:
+        limit = max(40, int(limit))
+    except (TypeError, ValueError):
+        limit = 180
+    if len(message) > limit:
+        message = message[: limit - 1].rstrip() + "…"
+    parts = [name]
+    if status:
+        parts.append(f"HTTP {status}")
+    summary = " ".join(parts)
+    if message:
+        summary += f": {message}"
+    return summary
+
+
 # ==========================================
 # التحقق من توقيع واتساب وتطبيع الأرقام
 # ==========================================
@@ -965,15 +996,71 @@ _FISH_QUERY_STOPWORDS = frozenset(
     normalize_arabic(word)
     for word in (
         "سمك", "سمكه", "اسماك", "فيش", "fish", "الزينه", "زينه",
-        "حي", "حيه", "عندكم", "عندك", "هل", "فيه", "في", "من", "ايه",
+        "حي", "حيه", "طيور", "طير", "طائر", "عصفور", "عصافير",
+        "كائنات", "كائن", "عندكم", "عندك", "هل", "فيه", "في", "من", "ايه",
         "ما", "ماذا", "بكام", "بكم", "سعر", "اسعار", "متوفر", "متوفره",
         "موجود", "متاح", "توفر", "للبيع", "بيع", "تبيع", "بتبيع",
         "بتجيبوا", "تجيبوا", "اشتري", "عايز", "عايزه", "اريد", "ممكن",
         "لو", "سمحت", "عن", "او", "و", "ال", "هو", "هي", "دي", "ده",
-        "Available", "price", "buy",
+        "تاني", "تانى", "Available", "price", "buy",
     )
     if normalize_arabic(word)
 )
+
+
+def has_prior_user_history(history):
+    """هل يوجد سجل محادثة سابق يحتوي على رسالة عميل حقيقية؟"""
+    if not history:
+        return False
+    try:
+        items = list(history)
+    except TypeError:
+        return False
+    for item in items:
+        if isinstance(item, dict):
+            role = str(item.get("role") or "").strip().lower()
+            content = str(item.get("content") or "").strip()
+            if role in ("user", "human") and content and not content.startswith("[صورة"):
+                return True
+        elif isinstance(item, str) and item.strip():
+            return True
+    return False
+
+
+def _welcome_prefix(history, emoji="🐠"):
+    """ترحيب في بداية المحادثة فقط، دون تكراره في المتابعات."""
+    if has_prior_user_history(history):
+        return ""
+    return f"أهلاً بك في محل «سوق الزينة» {emoji}\n"
+
+
+def _history_specific_query_forms(history, intent_check=None, max_messages=24):
+    """استخراج كلمات طلب سابق من نفس النوع (سمك/طير) لفلترة المتابعة."""
+    if not history:
+        return set()
+    try:
+        messages = list(history)[-max_messages:]
+    except TypeError:
+        return set()
+    for item in reversed(messages):
+        if isinstance(item, dict):
+            role = str(item.get("role") or "").strip().lower()
+            content = str(item.get("content") or "")
+        elif isinstance(item, str):
+            role, content = "user", item
+        else:
+            continue
+        if role not in ("user", "human"):
+            continue
+        content = content.strip()
+        if not content or content.startswith("[صورة"):
+            continue
+        if intent_check is not None and not intent_check(content):
+            continue
+        forms = _fish_query_forms(content)
+        if forms:
+            return forms
+    return set()
 
 
 def _arabic_token_forms(text):
@@ -1074,28 +1161,30 @@ def _fish_item_match_forms(item):
     return forms
 
 
-def build_live_fish_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
+def build_live_fish_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query="", history=None):
     """بناء رد حاسم عن الأسماك الحية من المخزون دون أي نفي للبيع.
 
-    - إذا توجد أسماك حية متوفرة: يعرضها بالأسعار (ويرشح المطابق للسؤال إن وُجد).
+    - إذا توجد أسماك حية متوفرة: يعرضها بالأسعار (ويرشح المطابق للسؤال إن وُجد،
+      ويستعين بسياق المحادثة إذا كانت الرسالة الحالية عامة).
     - إذا لم توجد: يوضح أن المحل متخصص في أسماك الزينة الحية وأن التوفر
       يتغير يومياً ويُؤكد من الإدارة، ولا ينفي البيع أبداً.
     """
     items = items or []
     link = _shop_whatsapp_link(shop_url)
     live = collect_live_fish(items)
+    prefix = _welcome_prefix(history, "🐠")
 
     if not live:
         if not items:
             return (
-                "أهلاً بك في محل «سوق الزينة» 🐠\n"
+                f"{prefix}"
                 "المحل متخصص في بيع أسماك الزينة الحية، لكن قائمة المخزون والأسعار "
                 "غير متاحة الآن للتأكد من المتوفر اليوم.\n"
                 "يمكنك التأكد فوراً من التوفر الحالي عبر الإدارة:\n"
                 f"{link}"
             )
         return (
-            "أهلاً بك في محل «سوق الزينة» 🐠\n"
+            f"{prefix}"
             "المحل متخصص في بيع أسماك الزينة الحية، ولا توجد حالياً أصناف أسماك حية "
             "مسجلة بحالة «متوفر» في جدول المخزون.\n"
             "توقف الجدول لا يعني عدم بيع الأسماك، والتوفر يتغير يومياً؛ "
@@ -1104,6 +1193,10 @@ def build_live_fish_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
         )
 
     query_forms = _fish_query_forms(query)
+    if not query_forms and history:
+        query_forms = _history_specific_query_forms(
+            history, intent_check=is_live_fish_intent
+        )
     matched = []
     if query_forms:
         for it in live:
@@ -1111,25 +1204,19 @@ def build_live_fish_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
                 matched.append(it)
 
     if matched:
-        lines = [
-            "أهلاً بك في محل «سوق الزينة» 🐠\n"
-            "أسماك الزينة الحية المتوفرة المطابقة لطلبك:"
-        ]
+        header = "أسماك الزينة الحية المتوفرة المطابقة لطلبك:"
         shown = matched
     elif query_forms:
-        lines = [
-            "أهلاً بك في محل «سوق الزينة» 🐠\n"
+        header = (
             "لم أجد صنفاً مطابقاً تماماً لطلبك ضمن الأسماك الحية المتوفرة حالياً، "
             "وهذه الأسماك الحية المتوفرة الآن:"
-        ]
+        )
         shown = live
     else:
-        lines = [
-            "أهلاً بك في محل «سوق الزينة» 🐠\n"
-            "أسماك الزينة الحية المتوفرة حالياً:"
-        ]
+        header = "أسماك الزينة الحية المتوفرة حالياً:"
         shown = live
 
+    lines = [f"{prefix}{header}"]
     for item in shown[:50]:
         product = str(item.get("product") or "").strip() or "سمكة زينة"
         lines.append(
@@ -1303,7 +1390,7 @@ def detect_animal_types(text):
     return found
 
 
-def _history_animal_types(history, max_messages=10):
+def _history_animal_types(history, max_messages=24):
     """استنتاج نوع الحيوان من أحدث رسائل العميل في سجل المحادثة.
 
     نعتمد على رسائل العميل فقط لأن ردود المساعد العامة (مثل سؤال «لأي حيوان؟»
@@ -1424,10 +1511,11 @@ def build_food_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query="", history=No
     """بناء رد من المخزون لسؤال الطعام مقصوراً على نوع الحيوان المسؤول عنه."""
     items = items or []
     link = _shop_whatsapp_link(shop_url)
+    prefix = _welcome_prefix(history, "🐠")
 
     if not items:
         return (
-            "أهلاً بك في محل «سوق الزينة» 🐠\n"
+            f"{prefix}"
             "قائمة المخزون والأسعار غير متاحة الآن لمعرفة المتوفر من الطعام.\n"
             "يمكنك التواصل مع الإدارة مباشرة:\n"
             f"{link}"
@@ -1438,8 +1526,7 @@ def build_food_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query="", history=No
     if not targets:
         if matches:
             lines = [
-                "أهلاً بك في محل «سوق الزينة» 🐠",
-                "الأصناف المطابقة لطلبك:",
+                f"{prefix}الأصناف المطابقة لطلبك:",
             ]
             for it in matches[:10]:
                 lines.append(
@@ -1449,7 +1536,7 @@ def build_food_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query="", history=No
             lines.append(f"\nللحجز والاستفسار المباشر:\n{link}")
             return "\n".join(lines)
         return (
-            "أهلاً بك في محل «سوق الزينة» 🐠\n"
+            f"{prefix}"
             "لأي حيوان تبحث عن طعام؟ (الأسماك، القطط، الكلاب، الطيور...)\n"
             "اكتب نوع الحيوان وسأعرض لك الطعام المخصص له فقط."
         )
@@ -1463,15 +1550,14 @@ def build_food_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query="", history=No
 
     if not matches:
         return (
-            "أهلاً بك في محل «سوق الزينة» 🐠\n"
+            f"{prefix}"
             f"لا يوجد حالياً طعام متوفر مخصص لـ«{label_text}» في قائمة المخزون.\n"
             "يمكنك التواصل مع الإدارة للتأكد من المتوفر أو طلب الصنف:\n"
             f"{link}"
         )
 
     lines = [
-        "أهلاً بك في محل «سوق الزينة» 🐠",
-        f"أطعمة {label_text} المتوفرة حالياً:",
+        f"{prefix}أطعمة {label_text} المتوفرة حالياً:",
     ]
     for it in matches[:15]:
         lines.append(
@@ -1581,23 +1667,24 @@ def is_live_bird_intent(text):
     return True
 
 
-def build_live_bird_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
+def build_live_bird_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query="", history=None):
     """بناء رد حاسم عن طيور الزينة الحية من المخزون دون أي نفي للبيع."""
     items = items or []
     link = _shop_whatsapp_link(shop_url)
     live = collect_live_birds(items)
+    prefix = _welcome_prefix(history, "🦜")
 
     if not live:
         if not items:
             return (
-                "أهلاً بك في محل «سوق الزينة» 🦜\n"
+                f"{prefix}"
                 "المحل متخصص في بيع طيور الزينة الحية، لكن قائمة المخزون والأسعار "
                 "غير متاحة الآن للتأكد من المتوفر اليوم.\n"
                 "يمكنك التأكد فوراً من التوفر الحالي عبر الإدارة:\n"
                 f"{link}"
             )
         return (
-            "أهلاً بك في محل «سوق الزينة» 🦜\n"
+            f"{prefix}"
             "المحل متخصص في بيع طيور الزينة الحية، ولا توجد حالياً أصناف طيور حية "
             "مسجلة بحالة «متوفر» في جدول المخزون.\n"
             "توقف الجدول لا يعني عدم بيع الطيور، والتوفر يتغير يومياً؛ "
@@ -1606,6 +1693,10 @@ def build_live_bird_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
         )
 
     query_forms = _fish_query_forms(query)
+    if not query_forms and history:
+        query_forms = _history_specific_query_forms(
+            history, intent_check=is_live_bird_intent
+        )
     matched = []
     if query_forms:
         for it in live:
@@ -1613,25 +1704,19 @@ def build_live_bird_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
                 matched.append(it)
 
     if matched:
-        lines = [
-            "أهلاً بك في محل «سوق الزينة» 🦜\n"
-            "طيور الزينة الحية المتوفرة المطابقة لطلبك:"
-        ]
+        header = "طيور الزينة الحية المتوفرة المطابقة لطلبك:"
         shown = matched
     elif query_forms:
-        lines = [
-            "أهلاً بك في محل «سوق الزينة» 🦜\n"
+        header = (
             "لم أجد صنفاً مطابقاً تماماً لطلبك ضمن طيور الزينة الحية المتوفرة حالياً، "
             "وهذه الطيور الحية المتوفرة الآن:"
-        ]
+        )
         shown = live
     else:
-        lines = [
-            "أهلاً بك في محل «سوق الزينة» 🦜\n"
-            "طيور الزينة الحية المتوفرة حالياً:"
-        ]
+        header = "طيور الزينة الحية المتوفرة حالياً:"
         shown = live
 
+    lines = [f"{prefix}{header}"]
     for item in shown[:50]:
         product = str(item.get("product") or "").strip() or "طائر زينة"
         lines.append(
@@ -1698,13 +1783,13 @@ def is_no_sale_animal_intent(text):
     return True
 
 
-def build_no_sale_animal_reply(items=None, shop_url=DEFAULT_SHOP_WHATSAPP, query=""):
+def build_no_sale_animal_reply(items=None, shop_url=DEFAULT_SHOP_WHATSAPP, query="", history=None):
     """رد موحد يوضح سياسة البيع الحي: القطط للتبني فقط وبقية الأنواع لا تُباع حية."""
     link = _shop_whatsapp_link(shop_url)
     types = detect_animal_types(query or "")
+    prefix = _welcome_prefix(history)
     lines = [
-        "أهلاً بك في محل «سوق الزينة»",
-        "- البيع الحي في المحل مقتصر على أسماك الزينة وطيور الزينة حسب قائمة المخزون.",
+        f"{prefix}- البيع الحي في المحل مقتصر على أسماك الزينة وطيور الزينة حسب قائمة المخزون.",
     ]
     if "cat" in types:
         lines.append(
@@ -1843,3 +1928,283 @@ def format_inventory_text(items, max_chars=60000):
         )
 
     return "\n".join(lines)[:max_chars] or "لا توجد منتجات مسجلة حالياً."
+
+
+# ==========================================
+# اختيار نسخة مرشّحة من المخزون لموجّه النموذج
+# ==========================================
+
+INVENTORY_PROMPT_MAX_CHARS = 4500
+
+_INVENTORY_PROMPT_STOPWORDS = frozenset(
+    normalize_arabic(w)
+    for w in (
+        "في", "من", "على", "عن", "الى", "إلى", "او", "أو", "و", "ثم", "مع",
+        "عند", "عندي", "عندك", "عندكم", "فيه", "فيها", "هل", "ايه", "إيه",
+        "اي", "أي", "ما", "ماذا", "بكام", "بكم", "كام", "كم", "سعر", "اسعار",
+        "أسعار", "متوفر", "متوفرة", "متوفره", "موجود", "متاح", "توفر",
+        "للبيع", "بيع", "تبيع", "بتبيع", "عايز", "عايزه", "عايزة", "اريد",
+        "أريد", "ممكن", "لو", "سمحت", "من فضلك", "ال", "هو", "هي", "ده", "دي",
+        "دا", "دول", "كده", "كدا", "اللي", "الي", "ينفع", "ازاي", "إزاي",
+        "كيف", "ليه", "لماذا", "امتى", "متى", "اين", "أين", "تاني", "تانى",
+        "برضه", "بردو", "طيب", "طب", "تمام", "كمان", "بس", "عشان", "علشان",
+        "النهارده", "دلوقتي", "the", "a", "an", "is", "are", "to", "of",
+        "for", "and", "or", "in", "on", "with", "how", "what", "price",
+        "available", "buy", "please",
+    )
+)
+
+_INVENTORY_GENERAL_CATALOG_CUES = tuple(
+    normalize_arabic(cue)
+    for cue in (
+        "عروض", "عرض", "المتاح", "قائمه", "قائمة", "كل المتوفر", "كل حاجه",
+        "انواع", "اصناف", "منتجات", "اليوم", "الموجود", "متوفر اليوم",
+    )
+)
+
+_INVENTORY_FOOD_TERMS = frozenset(
+    normalize_arabic(term)
+    for term in (
+        "طعام", "اطعمة", "غذاء", "علف", "اكل", "دراي", "دراى", "كنز",
+        "معلبات", "معلبه", "وجبه", "وجبات",
+    )
+)
+
+_INVENTORY_PLANT_TERMS = frozenset(
+    normalize_arabic(term)
+    for term in (
+        "نبات", "نباتات", "شتله", "شتلات", "بوتس", "صبار", "كاكتوس", "بذور",
+    )
+)
+
+
+def _inventory_query_forms(text):
+    forms = set()
+    for token in normalize_arabic(text or "").split():
+        if token in _INVENTORY_PROMPT_STOPWORDS or len(token) < 2:
+            continue
+        forms.update(token_forms(token))
+    return forms
+
+
+def _inventory_item_forms(item):
+    text = " ".join(
+        str(item.get(key) or "")
+        for key in ("product", "aliases", "notes", "category", "specs")
+    )
+    forms = set()
+    for token in normalize_arabic(text).split():
+        if len(token) < 2:
+            continue
+        forms.update(token_forms(token))
+    return forms
+
+
+def _inventory_item_direct_score(item, query_norm):
+    product_norm = normalize_arabic(item.get("product", ""))
+    if product_norm and len(product_norm) >= 3 and product_norm in query_norm:
+        return 12.0
+    aliases_raw = str(item.get("aliases") or "")
+    for alias in re.split(r"[,،;؛/\n]+", aliases_raw):
+        alias_norm = normalize_arabic(alias.strip())
+        if alias_norm and len(alias_norm) >= 3 and alias_norm in query_norm:
+            return 10.0
+    product_forms = _inventory_query_forms(item.get("product", ""))
+    query_forms = _inventory_query_forms(query_norm)
+    overlap = len(product_forms & query_forms)
+    if overlap:
+        return min(overlap * 4.0, 12.0)
+    return 0.0
+
+
+def _inventory_prompt_line(item, *, compact=False):
+    product = " ".join(str(item.get("product") or "").split())[:180]
+    category = " ".join(str(item.get("category") or "عام").split())[:60]
+    status = " ".join(str(item.get("status") or ("متوفر" if item.get("available") else "غير متوفر")).split())[:60]
+    price = format_item_price(item)
+    base = f"- [{category}] {product} | السعر: {price} | الحالة: {status}"
+    if compact:
+        return base
+    notes = " ".join(str(item.get("notes") or "").split())
+    aliases = " ".join(str(item.get("aliases") or "").split())
+    if notes:
+        base += f" | ملاحظات: {notes[:110]}"
+    if aliases:
+        base += f" | أسماء بديلة: {aliases[:100]}"
+    return base
+
+
+def _inventory_fill_rank(index, item):
+    category = normalize_arabic(item.get("category", ""))
+    if is_live_fish_category(category):
+        category_rank = 0
+    elif is_live_bird_category(category):
+        category_rank = 1
+    elif is_food_category(category):
+        category_rank = 2
+    elif any(term in category for term in ("نبات", "شتله", "شتلات", "بذور")):
+        category_rank = 3
+    else:
+        category_rank = 4
+    available_rank = 0 if item.get("available") else 1
+    return (available_rank, category_rank, index)
+
+
+def build_prompt_inventory_text(items, query="", history=None, max_chars=INVENTORY_PROMPT_MAX_CHARS):
+    """بناء نسخة مرشّحة ومحدودة من المخزون لموجّه النموذج.
+
+    - تُرتَّب الأصناف الأكثر صلة بالسؤال وسياقه أولاً (مع الاحتفاظ بالأسعار والحالة).
+    - يُملأ باقي الحد المتاح بأصناف أخرى مختصرة حتى يعرف النموذج اتساع القائمة.
+    - يبقى المخزون الكامل متاحاً للحراس وتبويب «المتوفر اليوم» في التطبيق.
+    """
+    if not items:
+        return (
+            "لا توجد قائمة أسعار ومخزون محدثة حالياً؛ لا تخترع أسعاراً أو توفّراً، "
+            "ووضّح أن التأكد من المتوفر والأسعار يتم عبر إدارة المحل."
+        )
+
+    try:
+        max_chars = max(600, int(max_chars or INVENTORY_PROMPT_MAX_CHARS))
+    except (TypeError, ValueError):
+        max_chars = INVENTORY_PROMPT_MAX_CHARS
+
+    valid_items = []
+    for idx, it in enumerate(items):
+        if isinstance(it, dict) and str(it.get("product") or "").strip():
+            valid_items.append((idx, it))
+    if not valid_items:
+        return "لا توجد منتجات صالحة للعرض حالياً."
+
+    query_norm = normalize_arabic(query or "")
+    query_forms = _inventory_query_forms(query or "")
+    history_forms = set()
+    if history:
+        try:
+            user_texts = []
+            for msg in list(history)[-8:]:
+                if not isinstance(msg, dict):
+                    continue
+                if str(msg.get("role") or "").strip().lower() not in ("user", "human"):
+                    continue
+                content = str(msg.get("content") or "").strip()
+                if content and not content.startswith("[صورة"):
+                    user_texts.append(content)
+            history_forms = _inventory_query_forms(" ".join(user_texts[-3:]))
+        except TypeError:
+            history_forms = set()
+
+    general_catalog = any(cue in query_norm for cue in _INVENTORY_GENERAL_CATALOG_CUES)
+    targets = detect_animal_types(query or "")
+    if not targets and not general_catalog:
+        # في المتابعة نستنتج نوع الحيوان من السجل، أما طلب الكتالوج العام
+        # فيعرض كل الأصناف دون حصرها في نوع سابق.
+        targets = _history_animal_types(history)
+    query_live_fish = is_live_fish_intent(query or "")
+    query_live_bird = is_live_bird_intent(query or "")
+    query_food = bool(query_forms & _INVENTORY_FOOD_TERMS)
+    query_plants = bool(query_forms & _INVENTORY_PLANT_TERMS)
+
+    scored = []
+    excluded = set()
+    for idx, item in valid_items:
+        item_forms = _inventory_item_forms(item)
+        score = _inventory_item_direct_score(item, query_norm)
+        overlap = item_forms & query_forms
+        if overlap:
+            score += min(len(overlap), 4) * 2.5
+        history_overlap = item_forms & history_forms
+        if history_overlap:
+            score += min(len(history_overlap), 3) * 0.8
+
+        tags = item_animal_types(item)
+        is_food = is_food_item(item)
+        if targets:
+            if tags & targets:
+                score += 8.0
+            elif tags and not (tags & targets):
+                # لا نعرض أصناف نوع آخر (طعاماً أو غيره) في النسخة المرشّحة
+                # لسؤال محدد عن نوع معين؛ القائمة الكاملة تبقى متاحة للحراس والتبويب.
+                excluded.add(idx)
+                continue
+
+        category = str(item.get("category") or "")
+        cat_norm = normalize_arabic(category)
+        product_norm = normalize_arabic(item.get("product", ""))
+        if query_live_fish and is_live_fish_category(category):
+            score += 6.0
+        if query_live_bird and is_live_bird_category(category):
+            score += 6.0
+        if query_food and is_food:
+            score += 4.0
+        if query_plants and any(
+            term in cat_norm or term in product_norm
+            for term in ("نبات", "شتله", "شتلات", "بذور", "صبار", "كاكتوس", "بوتس")
+        ):
+            score += 5.0
+        if item.get("available"):
+            score += 1.0
+        if general_catalog:
+            if is_live_fish_category(category):
+                score += 3.0
+            elif is_live_bird_category(category):
+                score += 2.0
+            if item.get("available"):
+                score += 1.5
+
+        if score > 0.5:
+            scored.append((score, idx, item))
+
+    scored.sort(key=lambda pair: (-pair[0], _inventory_fill_rank(pair[1], pair[2])))
+
+    notice_reserve = 190
+    summary_reserve = 90
+    content_limit = max(250, max_chars - notice_reserve - summary_reserve)
+    lines = []
+    used_chars = 0
+    included = set()
+
+    def _try_add(idx, item, compact=False):
+        nonlocal used_chars
+        line = _inventory_prompt_line(item, compact=compact)
+        additional = len(line) + (1 if lines else 0)
+        if used_chars + additional > content_limit:
+            return False
+        lines.append(line)
+        used_chars += additional
+        included.add(idx)
+        return True
+
+    # أولاً: الأصناف المرتبطة بالسؤال/السياق.
+    for _score, idx, item in scored:
+        if idx in included:
+            continue
+        _try_add(idx, item, compact=False)
+
+    # ثانياً: ملء المساحة المتبقية بأصناف أخرى مختصرة (المتوفر أولاً ثم الأقسام الأساسية).
+    remaining = sorted(
+        [
+            (idx, item)
+            for idx, item in valid_items
+            if idx not in included and idx not in excluded
+        ],
+        key=lambda pair: _inventory_fill_rank(pair[0], pair[1]),
+    )
+    for idx, item in remaining:
+        if not _try_add(idx, item, compact=True):
+            break
+
+    if not lines:
+        return "توجد منتجات مسجلة، لكن تعذر عرض تفاصيلها ضمن حد النص."
+
+    total = len(valid_items)
+    summary = f"إجمالي الأصناف المسجلة: {total} — المعروض في النسخة المرشّحة: {len(included)}."
+    result = summary + "\n" + "\n".join(lines)
+    if len(included) < total:
+        result += (
+            "\n\n[ملاحظة: هذه نسخة مرشّحة من قائمة المخزون الكاملة؛ "
+            "عدم ظهور صنف هنا لا يعني عدم توفره. إن سأل العميل عن صنف غير مذكور "
+            "فاطلب اسمه بدقة أو وضّح أن التأكد من الإدارة.]"
+        )
+    if len(result) > max_chars:
+        result = result[: max_chars - 1].rstrip() + "…"
+    return result

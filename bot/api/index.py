@@ -21,10 +21,12 @@ if str(_BOT_DIR) not in sys.path:
 from shared_core import (  # noqa: E402
     DEFAULT_SHOP_WHATSAPP,
     EGYPT_TZ,
+    INVENTORY_PROMPT_MAX_CHARS,
     build_food_reply,
     build_live_bird_reply,
     build_live_fish_reply,
     build_no_sale_animal_reply,
+    build_prompt_inventory_text,
     format_inventory_text,
     format_price,
     get_egypt_today,
@@ -36,17 +38,24 @@ from shared_core import (  # noqa: E402
     normalize_msisdn,
     parse_inventory_csv,
     prioritize_live_fish,
+    safe_error_summary,
     verify_meta_signature,
 )
 from knowledge_engine import build_knowledge_prompt  # noqa: E402
 from assistant_policy import (  # noqa: E402
+    build_conversation_context,
     build_system_prompt as build_policy_system_prompt,
     sanitize_reply_prices,
 )
 from conversation_store import (  # noqa: E402
-    clean_history,
+    DEFAULT_MAX_MESSAGES,
+    DEFAULT_MODEL_HISTORY_MAX_CHARS,
+    DEFAULT_MODEL_HISTORY_MESSAGE_CHARS,
+    DEFAULT_MODEL_HISTORY_MESSAGES,
+    DEFAULT_MODEL_HISTORY_MIN_MESSAGES,
     get_conversation_store,
     make_chat_key,
+    select_recent_messages,
 )
 import invoice_core  # noqa: E402
 from invoice_core import (  # noqa: E402
@@ -149,7 +158,7 @@ def refresh_inventory_cache(force=False):
         INVENTORY_CACHE["ts"] = now
         INVENTORY_CACHE["updated_at"] = now
     except Exception as e:
-        print("INVENTORY_FETCH_ERROR:", repr(e), flush=True)
+        print("INVENTORY_FETCH_ERROR:", safe_error_summary(e), flush=True)
         # نبقي آخر نسخة سليمة ونحدّث وقت المحاولة لمنع تكرار المحاولة مع كل رسالة.
         INVENTORY_CACHE["ts"] = now
         if not INVENTORY_CACHE["text"]:
@@ -182,13 +191,13 @@ def get_direct_guard_reply(prompt, items, history=None):
     if not prompt:
         return None
     if is_live_fish_intent(prompt):
-        return build_live_fish_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+        return build_live_fish_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     if is_live_bird_intent(prompt):
-        return build_live_bird_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+        return build_live_bird_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     if is_food_query_intent(prompt):
         return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     if is_no_sale_animal_intent(prompt):
-        return build_no_sale_animal_reply(items, MAIN_SHOP_WHATSAPP, prompt)
+        return build_no_sale_animal_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     return None
 
 
@@ -282,14 +291,34 @@ def get_active_groq_models(img_bytes=False):
             vision = [m for m in chat_models if m.casefold() in GROQ_VISION_MODELS]
             return vision[:3] if vision else fallback_vision
 
-        preferred = [m for m in chat_models if any(k in m.lower() for k in ("llama-3.3-70b", "llama-3.1-8b", "llama", "qwen"))]
-        ordered = preferred + [m for m in chat_models if m not in preferred]
+        priority = (
+            "llama-3.3-70b-versatile",
+            "gpt-oss-120b",
+            "gpt-oss",
+            "llama-3.1-8b-instant",
+            "llama-3.3",
+            "llama",
+            "qwen",
+            "kimi",
+            "deepseek",
+            "gemma",
+            "mistral",
+        )
+
+        def sort_key(model_id):
+            model_lower = model_id.casefold()
+            for index, keyword in enumerate(priority):
+                if keyword in model_lower:
+                    return index, model_lower
+            return len(priority), model_lower
+
+        ordered = sorted(chat_models, key=sort_key)
         return ordered[:4] if ordered else fallback_text
     except Exception as e:
-        print("GROQ_LIST_ERROR:", repr(e), flush=True)
+        print("GROQ_LIST_ERROR:", safe_error_summary(e), flush=True)
         return fallback_vision if img_bytes else fallback_text
 
-def select_relevant_knowledge(user_query, max_chars=4500, history=None):
+def select_relevant_knowledge(user_query, max_chars=4000, history=None):
     """استرجاع المقاطع الموثوقة من قاعدة المعرفة الجديدة (مع ترويسة المصادر)."""
     return build_knowledge_prompt(
         user_query,
@@ -299,7 +328,13 @@ def select_relevant_knowledge(user_query, max_chars=4500, history=None):
     )
 
 
-def build_system_prompt(knowledge_text, inventory_text=None, *, has_image=False):
+def build_system_prompt(
+    knowledge_text,
+    inventory_text=None,
+    *,
+    has_image=False,
+    conversation_context=None,
+):
     """موجّه النظام الموحد من السياسة المشتركة لقناة واتساب."""
     if inventory_text is None:
         refresh_inventory_cache()
@@ -310,6 +345,7 @@ def build_system_prompt(knowledge_text, inventory_text=None, *, has_image=False)
         channel="whatsapp",
         has_image=has_image,
         shop_whatsapp=MAIN_SHOP_WHATSAPP,
+        conversation_context=conversation_context,
     )
 
 
@@ -323,9 +359,20 @@ def _sanitize_model_reply(reply_text):
         return text
 
 
+def _model_history_window(history):
+    """نافذة سجل النموذج الموسعة (حتى 21 رسالة/~8000 حرف مع آخر 4 على الأقل)."""
+    return select_recent_messages(
+        history,
+        max_messages=DEFAULT_MODEL_HISTORY_MESSAGES,
+        max_chars=DEFAULT_MODEL_HISTORY_MAX_CHARS,
+        min_messages=DEFAULT_MODEL_HISTORY_MIN_MESSAGES,
+        max_message_chars=DEFAULT_MODEL_HISTORY_MESSAGE_CHARS,
+    )
+
+
 def _groq_history_messages(history):
     messages = []
-    for item in clean_history(history, limit=10, max_chars=800):
+    for item in _model_history_window(history):
         messages.append({
             "role": "assistant" if item["role"] == "assistant" else "user",
             "content": item["content"],
@@ -335,7 +382,7 @@ def _groq_history_messages(history):
 
 def _gemini_history_contents(history):
     contents = []
-    for item in clean_history(history, limit=10, max_chars=800):
+    for item in _model_history_window(history):
         role = "model" if item["role"] == "assistant" else "user"
         contents.append(
             types.Content(
@@ -383,10 +430,22 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None, history=None):
 
     kb_text, _ = select_relevant_knowledge(
         prompt + (" صورة تشخيص" if img_bytes else ""),
-        max_chars=4500,
+        max_chars=4000,
         history=history,
     )
-    sys_prompt = build_system_prompt(kb_text, has_image=bool(img_bytes))
+    items = INVENTORY_CACHE.get("items", [])
+    prompt_inventory_text = build_prompt_inventory_text(
+        items,
+        prompt,
+        history=history,
+        max_chars=INVENTORY_PROMPT_MAX_CHARS,
+    )
+    sys_prompt = build_system_prompt(
+        kb_text,
+        inventory_text=prompt_inventory_text,
+        has_image=bool(img_bytes),
+        conversation_context=build_conversation_context(history),
+    )
 
     # 1. التجربة الأولى: محرك Groq السريع
     if groq_client:
@@ -427,7 +486,7 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None, history=None):
             except Exception as e:
                 if not img_bytes and WORKING_GROQ_MODEL == m:
                     WORKING_GROQ_MODEL = None
-                print(f"GROQ_FAIL ({m}):", repr(e), flush=True)
+                print(f"GROQ_FAIL ({m}): {safe_error_summary(e)}", flush=True)
                 continue
 
     # 2. خط الدفاع الثاني: محرك Gemini
@@ -459,7 +518,7 @@ def generate_ai_reply(prompt, img_bytes=None, img_mime=None, history=None):
                     print(f"GEMINI_SUCCESS: {m}", flush=True)
                     return _sanitize_model_reply(resp.text.strip())
             except Exception as e:
-                print(f"GEMINI_FAIL ({m}):", repr(e), flush=True)
+                print(f"GEMINI_FAIL ({m}): {safe_error_summary(e)}", flush=True)
                 continue
 
     # 3. خط الأمان التلقائي: استخراج الرد من المخزون مباشرة إذا تعطلت المحركات
@@ -526,7 +585,7 @@ def send_whatsapp_text(to_number, text):
                 detail = e.read().decode("utf-8", errors="replace")
             except Exception:
                 detail = ""
-        print("WA_SEND_ERROR:", repr(e), detail, flush=True)
+        print("WA_SEND_ERROR:", safe_error_summary(e), detail[:300], flush=True)
 
 def send_whatsapp_image(to_number, image_url, caption=""):
     recipient = str(to_number or "").strip()
@@ -565,7 +624,7 @@ def send_whatsapp_image(to_number, image_url, caption=""):
                 detail = e.read().decode("utf-8", errors="replace")
             except Exception:
                 detail = ""
-        print("WA_IMAGE_SEND_ERROR:", repr(e), detail, flush=True)
+        print("WA_IMAGE_SEND_ERROR:", safe_error_summary(e), detail[:300], flush=True)
 
 def download_whatsapp_image(media_id):
     mid = str(media_id or "").strip()
@@ -579,7 +638,7 @@ def download_whatsapp_image(media_id):
 
         img_url = (media_info.get("url") or "").strip()
         if not img_url:
-            print("DOWNLOAD_IMAGE_ERROR: missing url in media_info", media_info, flush=True)
+            print("DOWNLOAD_IMAGE_ERROR: missing url in media_info", flush=True)
             return None, None
 
         raw_mime = media_info.get("mime_type") or "image/jpeg"
@@ -589,7 +648,7 @@ def download_whatsapp_image(media_id):
         with urlopen(img_req, timeout=12) as img_resp:
             return img_resp.read(), mime_type
     except Exception as e:
-        print("DOWNLOAD_IMAGE_ERROR:", repr(e), flush=True)
+        print("DOWNLOAD_IMAGE_ERROR:", safe_error_summary(e), flush=True)
         return None, None
 
 def log_question_to_sheet(question_text, has_image=False):
@@ -613,13 +672,13 @@ def log_question_to_sheet(question_text, has_image=False):
         with urlopen(req, timeout=5) as resp:
             resp.read()
     except Exception as e:
-        print("LOG_QUESTION_ERROR:", repr(e), flush=True)
+        print("LOG_QUESTION_ERROR:", safe_error_summary(e), flush=True)
 def _load_whatsapp_history(sender, channel="whatsapp_vercel"):
-    """قراءة آخر 10 رسائل للمحادثة من Upstash (أو البديل المؤقت) دون كشف أي مفاتيح."""
+    """قراءة آخر 24 رسالة للمحادثة من Upstash (أو البديل المؤقت) دون كشف أي مفاتيح."""
     try:
         store = get_conversation_store()
         chat_key = make_chat_key(channel, sender)
-        return store, chat_key, store.get_history(chat_key, limit=10)
+        return store, chat_key, store.get_history(chat_key, limit=DEFAULT_MAX_MESSAGES)
     except Exception:
         return None, "", []
 
@@ -679,7 +738,9 @@ def run_self_diagnostics():
                 )
                 report.append(f"✅ *محرك Groq المجاني:* يعمل بنجاح ({m}).")
         except Exception as e:
-            report.append(f"⚠️ *محرك Groq المجاني:* تعثر ({str(e)[:50]}).")
+            report.append(
+                f"⚠️ *محرك Groq المجاني:* تعثر ({safe_error_summary(e, limit=80)})."
+            )
     else:
         report.append("❌ *محرك Groq:* المفتاح غير مسجل.")
 
@@ -702,8 +763,8 @@ def run_self_diagnostics():
                 gemini_ok_model = gemini_model
                 break
             except Exception as e:
-                gemini_last_err = str(e) or type(e).__name__
-                print(f"GEMINI_DIAG_FAIL ({gemini_model}):", repr(e), flush=True)
+                gemini_last_err = safe_error_summary(e, limit=80)
+                print(f"GEMINI_DIAG_FAIL ({gemini_model}): {safe_error_summary(e)}", flush=True)
         if gemini_ok_model:
             report.append(f"✅ *محرك Gemini المجاني:* يعمل بنجاح ({gemini_ok_model}).")
         else:
@@ -886,7 +947,7 @@ def catch_all(path):
                             except Exception as inv_err:
                                 print(
                                     "INVOICE_PROCESSING_ERROR:",
-                                    repr(inv_err),
+                                    safe_error_summary(inv_err),
                                     flush=True,
                                 )
                                 reply_text = build_invoice_unexpected_error_reply(
@@ -916,6 +977,6 @@ def catch_all(path):
                             log_question_to_sheet(diag_prompt, has_image=True)
 
     except Exception as e:
-        print("WEBHOOK_PROCESSING_ERROR:", repr(e), flush=True)
+        print("WEBHOOK_PROCESSING_ERROR:", safe_error_summary(e), flush=True)
 
     return jsonify({"status": "ok"}), 200

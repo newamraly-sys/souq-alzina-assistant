@@ -20,7 +20,9 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from shared_core import (
+    ANIMAL_TYPE_LABELS,
     DEFAULT_SHOP_WHATSAPP,
+    detect_animal_types,
     normalize_arabic,
     parse_price,
 )
@@ -120,6 +122,234 @@ def get_store_card() -> str:
     return SHOP_CARD_TEXT
 
 
+_ANIMAL_CONTEXT_ORDER = ("fish", "cat", "dog", "bird", "turtle", "rabbit", "rodent")
+_AGE_UNIT_DISPLAY = {
+    "شهر": "شهر",
+    "شهور": "شهور",
+    "شهرين": "شهرين",
+    "سنه": "سنة",
+    "سنين": "سنين",
+    "سنوات": "سنوات",
+    "اسبوع": "أسبوع",
+    "اسابيع": "أسابيع",
+    "يوم": "يوم",
+    "ايام": "أيام",
+}
+_TANK_UNIT_DISPLAY = {
+    "لتر": "لتر",
+    "جالون": "جالون",
+    "جالونات": "جالون",
+    "سم": "سم",
+    "متر": "متر",
+    "م": "م",
+}
+_PROBLEM_CUES = (
+    ("مش بياكل", "مش بياكل"),
+    ("مش بتاكل", "مش بتاكل"),
+    ("مش عايز ياكل", "مش عايز ياكل"),
+    ("مش عايزه تاكل", "مش عايزة تاكل"),
+    ("مش بيتبول", "مش بيتبول"),
+    ("مش بتتبول", "مش بتتبول"),
+    ("مش بيشرب", "مش بيشرب"),
+    ("مش بتشرب", "مش بتشرب"),
+    ("نقط بيضا", "نقط بيضاء"),
+    ("نقط بيضاء", "نقط بيضاء"),
+    ("خياشيم", "مشكلة خياشيم"),
+    ("عطس", "عطس"),
+    ("عطاس", "عطاس"),
+    ("كحه", "كحة"),
+    ("اسهال", "إسهال"),
+    ("قيء", "قيء"),
+    ("ترجيع", "ترجيع"),
+    ("تساقط", "تساقط"),
+    ("خمول", "خمول"),
+    ("انتفاخ", "انتفاخ"),
+    ("تورم", "تورم"),
+    ("احمرار", "احمرار"),
+    ("بقع", "بقع"),
+    ("طحالب", "طحالب"),
+    ("ضربه شمس", "ضربة شمس"),
+    ("تسمم", "تسمم"),
+    ("نزيف", "نزيف"),
+    ("تشنج", "تشنج"),
+    ("صعوبه تنفس", "صعوبة تنفس"),
+    ("مش بيتنفس", "مش بيتنفس"),
+    ("تسريب", "تسريب"),
+    ("كهربا", "انقطاع كهرباء"),
+    ("امونيا", "أمونيا"),
+    ("نيتريت", "نيتريت"),
+    ("نترات", "نترات"),
+    ("فطريات", "فطريات"),
+    ("عفن", "عفن"),
+    ("اصفرار", "اصفرار"),
+    ("ذبول", "ذبول"),
+    ("حشرات", "حشرات"),
+    ("قراد", "قراد"),
+    ("براغيث", "براغيث"),
+    ("ديدان", "ديدان"),
+    ("جرح", "جرح"),
+    ("قرحه", "قرحة"),
+    ("خرم", "خرم/ثقب"),
+    ("ثقب", "خرم/ثقب"),
+    ("غشاوه", "غشاوة"),
+    ("زعانف", "مشكلة زعانف"),
+    ("مريض", "مريض"),
+    ("مريضه", "مريضة"),
+    ("مرض", "مرض"),
+    ("اعراض", "أعراض"),
+)
+_GREETING_TEXTS = frozenset(
+    normalize_arabic(t)
+    for t in (
+        "اهلا", "أهلاً", "مرحبا", "هاي", "سلام", "السلام عليكم",
+        "صباح الخير", "مساء الخير", "ازيك", "إزيك", "شكرا", "شكراً",
+    )
+)
+
+
+def _append_unique(items: List[str], value: str, limit: int) -> None:
+    value = " ".join(str(value or "").split())
+    if value and value not in items and len(items) < limit:
+        items.append(value)
+
+
+def build_conversation_context(history: Any, max_chars: int = 800) -> str:
+    """تلخيص أهم ما ذكره العميل في سجل المحادثة (نوع الحيوان، العمر، الحوض، الميزانية، المشكلة).
+
+    يُضاف إلى نهاية موجّه النظام حتى لا تضيع التفاصيل المهمة مع طول الحوار.
+    """
+    if not history:
+        return ""
+    try:
+        messages = list(history)
+    except TypeError:
+        return ""
+
+    user_texts: List[str] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "").strip().lower()
+        if role not in ("user", "human"):
+            continue
+        content = str(msg.get("content") or "").strip()
+        if not content or content.startswith("[صورة"):
+            continue
+        user_texts.append(content)
+    if not user_texts:
+        return ""
+    user_texts = user_texts[-12:]
+
+    fact_lines: List[str] = []
+
+    # نوع الحيوان: آخر رسالة ذكر فيها العميل نوعاً واضحاً.
+    animal_labels: List[str] = []
+    for text in reversed(user_texts):
+        types = detect_animal_types(text)
+        if types:
+            animal_labels = [
+                ANIMAL_TYPE_LABELS[key]
+                for key in _ANIMAL_CONTEXT_ORDER
+                if key in types and key in ANIMAL_TYPE_LABELS
+            ]
+            break
+    if animal_labels:
+        fact_lines.append("نوع الحيوان المذكور سابقاً: " + " و".join(animal_labels) + ".")
+
+    # العمر المذكور (مثل: 3 شهور، سنتين، 5 سنوات).
+    ages: List[str] = []
+    for text in reversed(user_texts):
+        norm = normalize_arabic(text)
+        for pattern in (
+            r"(?:عمره|عمرها|عمرهم|عندي|عندها|عندهم|عمر)\s*(?:حوالي|حوالى|تقريبا)?\s*(\d+(?:[.,]\d+)?)\s*(شهور|شهر|شهرين|سنين|سنه|سنوات|اسابيع|اسبوع|ايام|يوم)",
+            r"(?<![\d.])(\d+(?:[.,]\d+)?)\s*(شهور|سنين|سنوات|اسابيع)\b",
+        ):
+            for match in re.finditer(pattern, norm):
+                unit = _AGE_UNIT_DISPLAY.get(match.group(2), match.group(2))
+                _append_unique(ages, f"{match.group(1)} {unit}", 2)
+    if ages:
+        fact_lines.append("العمر المذكور: " + "، ".join(ages) + ".")
+
+    # حجم/مقاس الحوض أو التانك.
+    tanks: List[str] = []
+    tank_cues = ("حوض", "احواض", "اكوابريوم", "aquarium", "تانك", "تنك", "برميل")
+    for text in reversed(user_texts):
+        norm = normalize_arabic(text)
+        has_tank_cue = any(cue in norm for cue in tank_cues)
+        if has_tank_cue:
+            pattern = r"(\d+(?:[.,]\d+)?)\s*(لتر|جالون|جالونات|سم|متر|م)"
+        else:
+            pattern = r"(\d+(?:[.,]\d+)?)\s*(لتر|جالون|جالونات)"
+        for match in re.finditer(pattern, norm):
+            unit = _TANK_UNIT_DISPLAY.get(match.group(2), match.group(2))
+            _append_unique(tanks, f"{match.group(1)} {unit}", 2)
+    if tanks:
+        fact_lines.append("حجم/مقاس الحوض المذكور: " + "، ".join(tanks) + ".")
+
+    # الميزانية المذكورة.
+    budgets: List[str] = []
+    budget_re = re.compile(
+        r"(?:ميزانيه|ميزانيتي|ميزانية|معايا|معي|بحدود|في حدود|مصاريفي|هصرف|مصاريف|اقدر ادفع|اقدر اصرف)"
+        r"[^\d]{0,20}(\d[\d,\.]*\s*(?:الف|الاف|جنيه|ج)?)"
+    )
+    for text in reversed(user_texts):
+        norm = normalize_arabic(text)
+        match = budget_re.search(norm)
+        if match:
+            value = " ".join(match.group(1).split())
+            if value and not any(ch.isalpha() for ch in value):
+                value = f"{value} جنيه"
+            _append_unique(budgets, value, 2)
+    if budgets:
+        fact_lines.append("الميزانية المذكورة: " + "، ".join(budgets) + ".")
+
+    # المشكلة/الأعراض المذكورة.
+    problems: List[str] = []
+    for text in reversed(user_texts):
+        norm = normalize_arabic(text)
+        tokens = set(norm.split())
+        for cue_norm, cue_display in _PROBLEM_CUES:
+            if " " in cue_norm:
+                matched = cue_norm in norm
+            else:
+                matched = cue_norm in tokens
+            if matched:
+                _append_unique(problems, cue_display, 4)
+    if problems:
+        fact_lines.append("المشكلة/الأعراض المذكورة: " + "، ".join(problems) + ".")
+
+    # آخر رسالتين للعميل (للحفاظ على التفاصيل التي لم تلتقطها القواعد أعلاه).
+    recent: List[str] = []
+    for text in reversed(user_texts):
+        clean = " ".join(text.split())
+        if not clean:
+            continue
+        if normalize_arabic(clean) in _GREETING_TEXTS:
+            continue
+        if len(clean) > 120:
+            clean = clean[:117].rstrip() + "…"
+        if clean not in recent:
+            recent.append(clean)
+        if len(recent) >= 2:
+            break
+    if recent:
+        recent_line = "آخر رسائل العميل: " + " | ".join(
+            f"«{item}»" for item in reversed(recent)
+        )
+        fact_lines.append(recent_line)
+
+    if not fact_lines:
+        return ""
+    result = "\n".join(f"- {line}" for line in fact_lines)
+    try:
+        max_chars = max(120, int(max_chars))
+    except (TypeError, ValueError):
+        max_chars = 800
+    if len(result) > max_chars:
+        result = result[: max_chars - 1].rstrip() + "…"
+    return result
+
+
 def build_system_prompt(
     knowledge_text: Any,
     inventory_text: Any = None,
@@ -127,6 +357,7 @@ def build_system_prompt(
     channel: str = "app",
     has_image: bool = False,
     shop_whatsapp: Any = DEFAULT_SHOP_WHATSAPP,
+    conversation_context: Any = None,
 ) -> str:
     """بناء موجّه النظام الموحد للقناة المطلوبة."""
     channel_key = str(channel or "app").strip().lower()
@@ -151,6 +382,13 @@ def build_system_prompt(
         if has_image
         else ""
     )
+    context_text = str(conversation_context or "").strip()
+    context_block = ""
+    if context_text:
+        context_block = (
+            "\n--- سياق المحادثة السابقة (معلومات ذكرها العميل — استخدمها ولا تسأله عنها مجدداً) ---\n"
+            f"{context_text}\n"
+        )
 
     return f"""أنت المساعد الذكي الرسمي لـ«{SHOP_NAME}». مهمتك أن تكون خبيراً عربياً أميناً في رعاية أسماك الزينة والكائنات والنباتات المائية، وطيور الزينة، والقطط، والكلاب، والسلاحف، والأرانب، والقوارض، ونباتات الزينة الداخلية — وأن تبيع بأمانة عندما يطلب العميل الشراء، دون ضغط ودون استغلال.
 
@@ -194,7 +432,7 @@ def build_system_prompt(
 
 --- المقاطع المسترجعة من قاعدة المعرفة (المصدر العلمي والسياسي الأساسي) ---
 {knowledge}
-"""
+{context_block}"""
 
 
 # ==========================================
@@ -356,6 +594,7 @@ __all__ = [
     "SHOP_PHONE_INTL",
     "SHOP_PHONE_LOCAL",
     "SUPPORTED_CHANNELS",
+    "build_conversation_context",
     "build_system_prompt",
     "extract_price_mentions",
     "get_store_card",
