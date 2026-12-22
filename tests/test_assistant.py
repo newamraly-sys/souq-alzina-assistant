@@ -1192,7 +1192,12 @@ class EntryPointSmokeTests(unittest.TestCase):
         _FakeClient.instances = []
         with mock.patch.dict(
             os.environ,
-            {"GROQ_API_KEY": "", "GEMINI_API_KEY": "fake-gemini-key"},
+            {
+                "GROQ_API_KEY": "",
+                "GEMINI_API_KEY": "fake-gemini-key",
+                "UPSTASH_REDIS_REST_URL": "",
+                "UPSTASH_REDIS_REST_TOKEN": "",
+            },
         ), mock.patch.object(genai, "Client", _FakeClient):
             at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
             at.run()
@@ -1217,6 +1222,132 @@ class EntryPointSmokeTests(unittest.TestCase):
         self.assertIn("النقط البيضاء", system_instruction)
         self.assertIn("لا توجد قائمة أسعار ومخزون محدثة", system_instruction)
         self.assertLess(len(system_instruction), 15000)
+
+    def test_streamlit_chat_persistence_is_optional_via_query_params_and_upstash(self):
+        from streamlit.testing.v1 import AppTest
+
+        class _FakeStore:
+            shared = {}
+            instances = []
+            get_keys = []
+
+            def __init__(self, url="", token="", **kwargs):
+                self.url = url
+                self.token = token
+                self.backend = "upstash"
+                _FakeStore.instances.append(self)
+
+            def get_history(self, key, limit=None):
+                _FakeStore.get_keys.append(key)
+                items = list(_FakeStore.shared.get(key, []))
+                if limit is not None:
+                    items = items[-int(limit):]
+                return [dict(m) for m in items]
+
+            def append_exchange(self, key, user_content, assistant_content=None):
+                items = _FakeStore.shared.setdefault(key, [])
+                items.append({"role": "user", "content": str(user_content)})
+                if assistant_content is not None and str(assistant_content).strip():
+                    items.append(
+                        {"role": "assistant", "content": str(assistant_content)}
+                    )
+                del items[:-cs.DEFAULT_MAX_MESSAGES]
+
+        base_env = {
+            "GROQ_API_KEY": "",
+            "GEMINI_API_KEY": "",
+            "SHEET_CSV_URL": "",
+            "ORDER_WEBHOOK_URL": "",
+            "UPSTASH_REDIS_REST_URL": "https://fake-upstash.example",
+            "UPSTASH_REDIS_REST_TOKEN": "fake-upstash-token",
+        }
+
+        with mock.patch.dict(os.environ, base_env), mock.patch.object(
+            cs, "ConversationStore", _FakeStore
+        ):
+            # أول زيارة: يُنشأ رمز ?chat= عشوائي وتُحفظ الرسائل نصياً في Upstash.
+            at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+            at.run()
+            self.assertFalse([str(e.value) for e in at.exception])
+            token = at.query_params.get("chat", "")
+            self.assertRegex(token, r"^[A-Za-z0-9_-]{16,64}$")
+            self.assertEqual(at.session_state.messages, [])
+            self.assertEqual(_FakeStore.instances[-1].url, "https://fake-upstash.example")
+            self.assertEqual(_FakeStore.instances[-1].token, "fake-upstash-token")
+
+            at.chat_input[0].set_value("سؤال أول عن سمكة الجوبي").run()
+            self.assertFalse([str(e.value) for e in at.exception])
+            self.assertEqual(len(at.session_state.messages), 2)
+            key = cs.make_chat_key("app", token)
+            stored = _FakeStore.shared[key]
+            self.assertEqual(len(stored), 2)
+            self.assertEqual(
+                stored[0],
+                {"role": "user", "content": "سؤال أول عن سمكة الجوبي"},
+            )
+            self.assertEqual(stored[1]["role"], "assistant")
+            self.assertIsInstance(stored[1]["content"], str)
+
+            # إعادة فتح نفس الرابط في جلسة جديدة تستعيد النصوص وتكمل المحادثة.
+            at2 = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+            at2.query_params["chat"] = token
+            at2.run()
+            self.assertFalse([str(e.value) for e in at2.exception])
+            self.assertEqual(at2.query_params.get("chat"), token)
+            self.assertEqual(
+                [m["content"] for m in at2.session_state.messages],
+                [m["content"] for m in stored],
+            )
+            at2.chat_input[0].set_value("وكم سعره؟").run()
+            self.assertEqual(len(_FakeStore.shared[key]), 4)
+            self.assertEqual(
+                _FakeStore.shared[key][-2]["content"], "وكم سعره؟"
+            )
+            self.assertIn("assistant", _FakeStore.shared[key][-1]["role"])
+
+            # «محادثة جديدة» تبدأ رمزاً جديداً وتحفظ الرسائل الجديدة منفصلة.
+            at2.button(key="new_conversation_button").click().run()
+            self.assertFalse([str(e.value) for e in at2.exception])
+            new_token = at2.query_params.get("chat", "")
+            self.assertRegex(new_token, r"^[A-Za-z0-9_-]{16,64}$")
+            self.assertNotEqual(new_token, token)
+            self.assertEqual(at2.session_state.messages, [])
+            at2.chat_input[0].set_value("سؤال في محادثة جديدة").run()
+            new_key = cs.make_chat_key("app", new_token)
+            self.assertEqual(len(_FakeStore.shared[new_key]), 2)
+            self.assertEqual(len(_FakeStore.shared[key]), 4)
+
+            # رمز غير صالح في الرابط لا يُستخدم وبدلاً منه يُولَّد رمز سليم.
+            _FakeStore.get_keys = []
+            at3 = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+            at3.query_params["chat"] = "../../bad token!"
+            at3.run()
+            self.assertFalse([str(e.value) for e in at3.exception])
+            clean_token = at3.query_params.get("chat", "")
+            self.assertRegex(clean_token, r"^[A-Za-z0-9_-]{16,64}$")
+            self.assertNotEqual(clean_token, "../../bad token!")
+            self.assertEqual(
+                _FakeStore.get_keys, [cs.make_chat_key("app", clean_token)]
+            )
+
+        # عند غياب مفاتيح Upstash: لا يُضاف ?chat= ولا يُنشأ أي مخزن.
+        _FakeStore.instances = []
+        disabled_env = {
+            **base_env,
+            "UPSTASH_REDIS_REST_URL": "",
+            "UPSTASH_REDIS_REST_TOKEN": "",
+        }
+        with mock.patch.dict(os.environ, disabled_env), mock.patch.object(
+            cs, "ConversationStore", _FakeStore
+        ):
+            at4 = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+            at4.run()
+            self.assertFalse([str(e.value) for e in at4.exception])
+            self.assertNotIn("chat", at4.query_params)
+            self.assertEqual(_FakeStore.instances, [])
+            at4.chat_input[0].set_value("سؤال بدون حفظ خارجي").run()
+            self.assertEqual(len(at4.session_state.messages), 2)
+            self.assertNotIn("chat", at4.query_params)
 
     def test_whatsapp_entrypoints_use_expanded_context_and_safe_logging(self):
         for rel in ("whatsapp_bot.py", "bot/api/index.py"):

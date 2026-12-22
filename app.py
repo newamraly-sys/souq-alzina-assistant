@@ -3,6 +3,7 @@ import sys
 import io
 import csv
 import re
+import secrets
 import math
 import json
 import base64
@@ -66,9 +67,12 @@ from assistant_policy import (  # noqa: E402
     sanitize_reply_prices,
 )
 from conversation_store import (  # noqa: E402
+    ConversationStore,
+    DEFAULT_MAX_MESSAGES,
     DEFAULT_MODEL_HISTORY_MAX_CHARS,
     DEFAULT_MODEL_HISTORY_MESSAGES,
     DEFAULT_MODEL_HISTORY_MIN_MESSAGES,
+    make_chat_key,
     select_recent_messages,
 )
 
@@ -81,6 +85,85 @@ def get_setting(name, default=""):
     if not value:
         value = os.environ.get(name, default)
     return str(value or "").strip()
+
+
+# ==================================================
+# استمرارية اختيارية للمحادثة عبر ?chat= وUpstash
+# ==================================================
+
+_CHAT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
+def _valid_chat_token(value):
+    """التحقق من رمز رابط المحادثة (?chat=) قبل استخدامه."""
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else ""
+    token = str(value or "").strip()
+    return token if _CHAT_TOKEN_RE.fullmatch(token) else ""
+
+
+def _new_chat_token():
+    return secrets.token_urlsafe(18)
+
+
+def _get_app_chat_store():
+    """مخزن المحادثة الاختياري لتطبيق Streamlit (Upstash عبر st.secrets أو البيئة)."""
+    url = get_setting("UPSTASH_REDIS_REST_URL")
+    token = get_setting("UPSTASH_REDIS_REST_TOKEN")
+    if not url or not token:
+        return None
+    return ConversationStore(url=url, token=token)
+
+
+def _init_chat_persistence():
+    """ربط الجلسة بمحادثة محفوظة اختيارياً عبر ?chat= وUpstash (نصوص فقط، 48 ساعة).
+
+    عند غياب مفاتيح Upstash يعمل التطبيق بجلسة الذاكرة المعتادة دون إضافة أي
+    معامل للرابط ودون أي طلبات شبكة.
+    """
+    reset = bool(st.session_state.pop("_reset_chat_persistence", False))
+    store = _get_app_chat_store()
+    if store is None:
+        return None, ""
+    try:
+        requested = _valid_chat_token(st.query_params.get("chat"))
+        if reset or not requested:
+            token = _new_chat_token()
+            st.query_params["chat"] = token
+        else:
+            token = requested
+        chat_key = make_chat_key("app", token)
+        previous_token = st.session_state.get("_persist_chat_token")
+        first_bind = previous_token != token
+        st.session_state["_persist_chat_token"] = token
+        if reset:
+            st.session_state.messages = []
+        elif first_bind:
+            # نستعيد النصوص فقط (لا صور ولا مصادر محلية محفوظة في Redis).
+            stored = store.get_history(chat_key, limit=DEFAULT_MAX_MESSAGES)
+            st.session_state.messages = [
+                {"role": m["role"], "content": m["content"]}
+                for m in stored
+                if m.get("role") in ("user", "assistant") and m.get("content")
+            ]
+        return store, chat_key
+    except Exception as exc:
+        logging.warning(
+            "Chat persistence unavailable: %s", safe_error_summary(exc)
+        )
+        return None, ""
+
+
+def _persist_chat_exchange(store, chat_key, prompt_text, assistant_text):
+    """حفظ تبادل الرسالة والرد نصياً في Upstash مع تجاهل الصور."""
+    if store is None or not chat_key:
+        return
+    try:
+        store.append_exchange(chat_key, prompt_text, assistant_text)
+    except Exception as exc:
+        logging.warning(
+            "Chat persistence save failed: %s", safe_error_summary(exc)
+        )
 
 
 # === إعدادات المحل (تُقرأ من Secrets أو متغيرات البيئة) ===
@@ -986,6 +1069,7 @@ with top_col2:
         key="new_conversation_button",
     ):
         st.session_state.messages = []
+        st.session_state["_reset_chat_persistence"] = True
         st.session_state.selected_example = None
         st.session_state.uploader_key = st.session_state.get("uploader_key", 0) + 1
         st.rerun()
@@ -1039,6 +1123,14 @@ with tab_chat:
 
     if "analyze_image_now" not in st.session_state:
         st.session_state.analyze_image_now = False
+
+    # === استمرارية اختيارية للمحادثة عبر ?chat= وUpstash (نصوص فقط) ===
+    chat_store, chat_key = _init_chat_persistence()
+    if chat_store is not None:
+        st.caption(
+            "💾 محادثتك محفوظة مؤقتاً (نصوص فقط لمدة 48 ساعة) ويمكنك "
+            "استكمالها لاحقاً من نفس رابط الصفحة؛ لا تشارك الرابط مع غيرك."
+        )
 
     # === رفع الصور ===
     with st.expander(
@@ -1505,6 +1597,17 @@ if prompt:
                     "content": full_text,
                     "sources": assistant_sources,
                 })
+
+    # حفظ تبادل الرسالة والرد نصياً في Upstash (اختياري، دون صور).
+    if chat_store is not None and chat_key and st.session_state.messages:
+        last_msg = st.session_state.messages[-1]
+        if last_msg.get("role") == "assistant":
+            _persist_chat_exchange(
+                chat_store,
+                chat_key,
+                prompt,
+                last_msg.get("content", ""),
+            )
 
 
 # ==========================================
