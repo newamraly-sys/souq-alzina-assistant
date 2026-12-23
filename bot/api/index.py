@@ -29,6 +29,7 @@ from shared_core import (  # noqa: E402
     build_prompt_inventory_text,
     format_inventory_text,
     format_price,
+    format_product_image_caption,
     get_egypt_today,
     is_food_query_intent,
     is_live_bird_intent,
@@ -36,9 +37,12 @@ from shared_core import (  # noqa: E402
     is_no_sale_animal_intent,
     normalize_arabic,
     normalize_msisdn,
+    normalize_product_image_url,
     parse_inventory_csv,
     prioritize_live_fish,
+    resolve_product_image_item,
     safe_error_summary,
+    send_whatsapp_image_cloud,
     verify_meta_signature,
 )
 from knowledge_engine import build_knowledge_prompt  # noqa: E402
@@ -103,6 +107,7 @@ TEXT_FALLBACK_MODELS = [
 PROCESSED_IDS = set()
 INVENTORY_CACHE = {"ts": 0, "text": "", "items": [], "raw_csv": "", "updated_at": 0}
 WORKING_GROQ_MODEL = None
+LAST_PRODUCT_IMAGE_BY_SENDER = {}
 
 # ==========================================
 # 2. قاعدة المعرفة المعتمدة
@@ -269,6 +274,41 @@ def get_direct_drive_url(drive_url):
     if m:
         return f"https://lh3.googleusercontent.com/d/{m.group(1)}"
     return url
+
+def send_product_image_for_query(sender, prompt, history=None, assistant_reply=""):
+    """إرسال صورة المنتج المطابق من عمود «رابط الصورة» إن وُجدت وكانت متاحة.
+
+    يدعم المتابعة مثل «عايز الصورة» عبر سجل المحادثة وآخر منتج مذكور لنفس المرسل.
+    """
+    try:
+        refresh_inventory_cache()
+        items = INVENTORY_CACHE.get("items") or []
+        cache_key = make_chat_key("last_product", sender)
+        fallback_item = LAST_PRODUCT_IMAGE_BY_SENDER.get(cache_key)
+        item = resolve_product_image_item(
+            prompt,
+            items,
+            history=history,
+            assistant_reply=assistant_reply,
+            fallback_item=fallback_item,
+        )
+        if not item:
+            return
+        if len(LAST_PRODUCT_IMAGE_BY_SENDER) > 1000:
+            LAST_PRODUCT_IMAGE_BY_SENDER.clear()
+        LAST_PRODUCT_IMAGE_BY_SENDER[cache_key] = item
+        image_url = normalize_product_image_url(item.get("image"))
+        if not image_url:
+            return
+        caption = format_product_image_caption(item)
+        sent = send_whatsapp_image(sender, image_url, caption=caption)
+        if not sent and WHATSAPP_TOKEN and PHONE_NUMBER_ID:
+            send_whatsapp_text(
+                sender,
+                f"صورة {item.get('product', '').strip()}:\n{image_url}",
+            )
+    except Exception as e:
+        print("WA_PRODUCT_IMAGE_ERROR:", safe_error_summary(e), flush=True)
 
 def get_active_groq_models(img_bytes=False):
     global WORKING_GROQ_MODEL
@@ -589,42 +629,15 @@ def send_whatsapp_text(to_number, text):
 
 def send_whatsapp_image(to_number, image_url, caption=""):
     recipient = str(to_number or "").strip()
-    img_link = str(image_url or "").strip()
-    if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID or not recipient or not img_link:
-        return
-    if not img_link.startswith(("http://", "https://")):
-        print("WA_IMAGE_SEND_ERROR: invalid image_url", img_link, flush=True)
-        return
-
-    image_payload = {"link": img_link}
-    caption_clean = (caption or "").strip()
-    if caption_clean:
-        image_payload["caption"] = caption_clean[:1000]
-
-    url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
-    payload = json.dumps({
-        "messaging_product": "whatsapp",
-        "to": recipient,
-        "type": "image",
-        "image": image_payload
-    }).encode("utf-8")
-    req = Request(
-        url,
-        data=payload,
-        headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}", "Content-Type": "application/json"},
-        method="POST"
+    if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID or not recipient or not image_url:
+        return False
+    return send_whatsapp_image_cloud(
+        WHATSAPP_TOKEN,
+        PHONE_NUMBER_ID,
+        recipient,
+        image_url,
+        caption=caption,
     )
-    try:
-        with urlopen(req, timeout=10) as resp:
-            resp.read()
-    except Exception as e:
-        detail = ""
-        if hasattr(e, "read"):
-            try:
-                detail = e.read().decode("utf-8", errors="replace")
-            except Exception:
-                detail = ""
-        print("WA_IMAGE_SEND_ERROR:", safe_error_summary(e), detail[:300], flush=True)
 
 def download_whatsapp_image(media_id):
     mid = str(media_id or "").strip()
@@ -878,6 +891,12 @@ def catch_all(path):
                                 send_whatsapp_text(sender, reply)
                                 _save_whatsapp_exchange(store, chat_key, text, reply)
                                 log_question_to_sheet(text, has_image=False)
+                                send_product_image_for_query(
+                                    sender,
+                                    text,
+                                    history=history,
+                                    assistant_reply=reply,
+                                )
                                 continue
                             diag_report = run_self_diagnostics()
                             send_whatsapp_text(sender, diag_report)
@@ -889,6 +908,12 @@ def catch_all(path):
                         send_whatsapp_text(sender, reply)
                         _save_whatsapp_exchange(store, chat_key, text, reply)
                         log_question_to_sheet(text, has_image=False)
+                        send_product_image_for_query(
+                            sender,
+                            text,
+                            history=history,
+                            assistant_reply=reply,
+                        )
 
                     # 2. معالجة الصور (فواتير المدير أو تشخيص العميل)
                     elif msg_type == "image":
@@ -975,6 +1000,12 @@ def catch_all(path):
                             send_whatsapp_text(sender, reply)
                             _save_whatsapp_exchange(store, chat_key, diag_prompt, reply)
                             log_question_to_sheet(diag_prompt, has_image=True)
+                            send_product_image_for_query(
+                                sender,
+                                diag_prompt,
+                                history=history,
+                                assistant_reply=reply,
+                            )
 
     except Exception as e:
         print("WEBHOOK_PROCESSING_ERROR:", safe_error_summary(e), flush=True)

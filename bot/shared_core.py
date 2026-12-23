@@ -18,14 +18,17 @@ import csv
 import hashlib
 import hmac
 import io
+import json
 import logging
 import os
 import re
 import unicodedata
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from pathlib import Path
+from urllib.request import Request, urlopen
 
 # ==========================================
 # ثوابت عامة
@@ -823,24 +826,30 @@ def select_knowledge(docs_dict, user_query, max_chars=9000):
 # المخزون (Google Sheets CSV)
 # ==========================================
 
-_AVAILABLE_TERMS = [
-    "متوفر",
-    "متاحة",
-    "متاح",
-    "موجود",
-    "متواجدة",
-]
+_AVAILABLE_TERMS = tuple(
+    normalize_arabic(term)
+    for term in (
+        "متوفر",
+        "متاحة",
+        "متاح",
+        "موجود",
+        "متواجدة",
+    )
+)
 
-_UNAVAILABLE_TERMS = [
-    "غير متوفر",
-    "غير متاح",
-    "غير موجود",
-    "نفد",
-    "نفذ المخزون",
-    "منتهي",
-    "لا يوجد",
-    "لا تتوفر",
-]
+_UNAVAILABLE_TERMS = tuple(
+    normalize_arabic(term)
+    for term in (
+        "غير متوفر",
+        "غير متاح",
+        "غير موجود",
+        "نفد",
+        "نفذ المخزون",
+        "منتهي",
+        "لا يوجد",
+        "لا تتوفر",
+    )
+)
 
 
 def _norm_header_key(key):
@@ -1883,13 +1892,636 @@ def parse_inventory_csv(csv_text, today=None, skip_invalid_expiry=False):
                 "notes": clean.get(_norm_header_key("ملاحظات"), ""),
                 "expiry": exp_date.strftime("%Y-%m-%d") if exp_date else "",
                 "orders": parse_int(clean.get(_norm_header_key("عدد الطلبات"), "0")),
-                "image": clean.get(_norm_header_key("رابط الصورة"), ""),
+                "image": (
+                    clean.get(_norm_header_key("رابط الصورة"), "")
+                    or clean.get(_norm_header_key("رابط الصوره"), "")
+                    or clean.get(_norm_header_key("رابط صورة"), "")
+                    or clean.get(_norm_header_key("صورة المنتج"), "")
+                    or clean.get(_norm_header_key("صوره المنتج"), "")
+                ),
                 "specs": clean.get(_norm_header_key("مواصفات الغلاف"), ""),
                 "aliases": clean.get(_norm_header_key("أسماء بديلة"), ""),
             }
         )
 
     return items
+
+
+def normalize_product_image_url(url):
+    """إرجاع رابط صورة مباشر صالح للاستخدام، مع تحويل روابط Google Drive إلى رابط مباشر."""
+    value = str(url or "").strip()
+    if not value:
+        return ""
+    if value.startswith("="):
+        match = (
+            re.search(r'IMAGE\s*\(\s*["\']([^"\']+)["\']', value, re.IGNORECASE)
+            or re.search(r'HYPERLINK\s*\(\s*["\']([^"\']+)["\']', value, re.IGNORECASE)
+        )
+        if not match:
+            return ""
+        value = match.group(1).strip()
+    if not re.match(r"^https?://\S+$", value, re.IGNORECASE):
+        return ""
+    lower = value.lower()
+    if (
+        "drive.google.com" in lower
+        or "drive.usercontent.google.com" in lower
+        or "docs.google.com" in lower
+        or "googleusercontent.com" in lower
+    ):
+        drive_id = (
+            re.search(r"/file/d/([a-zA-Z0-9_-]{20,})", value)
+            or re.search(r"/d/([a-zA-Z0-9_-]{20,})", value)
+            or re.search(r"[?&]id=([a-zA-Z0-9_-]{20,})", value)
+        )
+        if drive_id:
+            return f"https://lh3.googleusercontent.com/d/{drive_id.group(1)}"
+    return value
+
+
+# كلمات لا تحدد المنتج بمفردها في مطابقة صور المنتجات (أسئلة، طلبات صورة، كلمات عامة).
+_IMAGE_MATCH_IGNORED_WORDS = frozenset(
+    normalize_arabic(w)
+    for w in (
+        "في", "من", "على", "عن", "الى", "او", "و", "ف", "ثم", "مع",
+        "عند", "عندي", "عندك", "عندكم", "فيه", "فيها", "هل", "ايه",
+        "اي", "ما", "ماذا", "بكام", "بكم", "كام", "كم", "سعر", "اسعار",
+        "ثمن", "سعرها", "سعره", "متوفر", "متوفره", "موجود", "متاح",
+        "توفر", "للبيع", "بيع", "تبيع", "بتبيع", "عايز", "عايزه",
+        "اريد", "ممكن", "لو", "سمحت", "فضلك", "ال", "هو", "هي", "ده",
+        "دي", "دا", "دول", "كده", "كدا", "اللي", "الي", "ينفع",
+        "ازاي", "كيف", "ليه", "لماذا", "امتى", "متى", "اين", "تاني",
+        "تانى", "برضه", "بردو", "طيب", "طب", "تمام", "كمان", "بس",
+        "عشان", "علشان", "النهارده", "دلوقتي", "the", "a", "an", "is",
+        "are", "to", "of", "for", "and", "or", "in", "on", "with",
+        "how", "what", "price", "available", "buy", "please",
+        "صوره", "صور", "صورتها", "صورته", "ابعت", "ابعتها", "ابعته",
+        "ابعتهالي", "ابعتلي", "ارسل", "ارسلها", "وريني", "ورينيها",
+        "شكلها", "شكله", "شوفها", "شوفه", "اشوفها", "اشوفه", "اعرضها",
+        "هاتها", "هاتيها", "photo", "picture", "image", "img",
+    )
+)
+
+# كلمات عامة (نوع/قسم/وحدة) تُحتسب بوزن أقل ولا تكفي وحدها لمطابقة منتج.
+_IMAGE_MATCH_WEAK_WORDS = frozenset(
+    normalize_arabic(w)
+    for w in (
+        "سمك", "سمكه", "اسماك", "زينه", "فيش", "fish",
+        "طعام", "اطعمة", "غذاء", "علف", "اكل", "دراي", "معلبات", "معلبه",
+        "وجبه", "وجبات", "قطط", "قطه", "قط", "كلاب", "كلب", "طيور", "طير",
+        "عصافير", "نبات", "نباتات", "شتله", "شتلات", "بذور", "صبار", "كاكتوس",
+        "مل", "لتر", "سم", "مم", "ك", "كجم", "كيلو", "جرام", "جم",
+        "عدد", "حبه", "قطعه", "عبوه", "كيس", "علبه", "كبير", "صغير",
+        "وسط", "لون", "الوان",
+    )
+)
+_IMAGE_MATCH_IGNORED_FORMS = frozenset().union(
+    *(token_forms(word) for word in _IMAGE_MATCH_IGNORED_WORDS)
+)
+_IMAGE_MATCH_WEAK_FORMS = frozenset().union(
+    *(token_forms(word) for word in _IMAGE_MATCH_WEAK_WORDS)
+) - _IMAGE_MATCH_IGNORED_FORMS
+
+
+def _image_match_token_sets(text):
+    """تقسيم كلمات النص إلى كلمات مميزة وكلمات عامة (بصيغ الجذر العربية)."""
+    distinctive = set()
+    weak = set()
+    for token in normalize_arabic(text or "").split():
+        if len(token) < 2 or token in _IMAGE_MATCH_IGNORED_WORDS:
+            continue
+        forms = token_forms(token) - _IMAGE_MATCH_IGNORED_FORMS
+        if not forms:
+            continue
+        if token.isdigit() or (forms & _IMAGE_MATCH_WEAK_FORMS):
+            weak.update(forms)
+        else:
+            distinctive.update(forms)
+    return distinctive, weak
+
+
+def find_matching_inventory_items(query, items, limit=1, only_available=True):
+    """إرجاع الأصناف الأكثر تطابقاً مع سؤال العميل (لاستخدام صور المنتجات)."""
+    if not query or not items:
+        return []
+    q_norm = normalize_arabic(query)
+    if not q_norm:
+        return []
+    q_distinct, q_weak = _image_match_token_sets(query)
+    if not q_distinct and not q_weak:
+        return []
+    q_raw_tokens = [
+        tok
+        for tok in q_norm.split()
+        if len(tok) >= 2 and tok not in _IMAGE_MATCH_IGNORED_WORDS
+    ]
+    scored = []
+
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        product = str(item.get("product") or "").strip()
+        if not product:
+            continue
+        if only_available and not item.get("available"):
+            continue
+        if not normalize_product_image_url(item.get("image")):
+            continue
+
+        product_norm = normalize_arabic(product)
+        aliases_raw = str(item.get("aliases") or "")
+        item_distinct, item_weak = _image_match_token_sets(
+            product + " " + aliases_raw
+        )
+        score = 0.0
+
+        if product_norm and len(product_norm) >= 3 and product_norm in q_norm:
+            score += 24.0
+        elif (
+            product_norm
+            and len(q_norm) >= 4
+            and q_norm in product_norm
+            and (q_distinct or len(q_raw_tokens) >= 2)
+        ):
+            score += 12.0
+
+        for alias in re.split(r"[,،;؛/\n]+", aliases_raw):
+            alias_norm = normalize_arabic(alias.strip())
+            if alias_norm and len(alias_norm) >= 3 and alias_norm in q_norm:
+                score = max(score, 20.0)
+
+        if q_distinct and item_distinct:
+            overlap = q_distinct & item_distinct
+            if overlap:
+                score += min(len(overlap), 4) * 6.0
+        if q_weak and item_weak:
+            weak_overlap = q_weak & item_weak
+            if weak_overlap:
+                score += min(len(weak_overlap), 3) * 3.0
+
+        if score > 0:
+            scored.append((score, idx, item))
+
+    if not scored:
+        return []
+    scored.sort(key=lambda entry: (-entry[0], entry[1]))
+    top_score = scored[0][0]
+    if top_score < 5.0:
+        return []
+
+    results = []
+    max_items = max(1, int(limit))
+    for score, _, item in scored:
+        if len(results) >= max_items:
+            break
+        if score < max(5.0, top_score * 0.65):
+            break
+        results.append(item)
+    return results
+
+
+_PRODUCT_IMAGE_REQUEST_CUES = tuple(
+    normalize_arabic(cue)
+    for cue in (
+        "صورة", "صوره", "صور", "صورتها", "صورته", "صوره المنتج",
+        "ابعت", "ابعتها", "ابعته", "ابعتهالي", "ابعتلي", "ارسل", "ارسلها",
+        "وريني", "ورينيها", "ورينيه", "شكلها", "شكله", "شوفها", "شوفه",
+        "اشوفها", "اشوفه", "اعرضها", "هاتها", "هات الصوره", "هات صورة",
+        "نفسي اشوف", "عايز اشوف", "عايزه اشوف",
+        "photo", "picture", "image",
+    )
+)
+
+# أفعال/عبارات طلب الصورة الصريحة (بعضها يشير للصورة بدون ذكر كلمة «صورة»).
+_PRODUCT_IMAGE_IMPLICIT_PHRASES = tuple(
+    normalize_arabic(cue)
+    for cue in (
+        "ابعتها", "ابعته", "ابعتهالي", "ابعتها لي", "ابعتليها",
+        "ارسلها", "ارسلها لي", "وريني", "ورينيها", "ورينيه",
+        "اشوفها", "اشوفه", "شوفها", "شوفه", "هاتها", "هاتيها", "اعرضها",
+    )
+)
+
+_PRODUCT_IMAGE_WORDS = frozenset(
+    normalize_arabic(word)
+    for word in (
+        "صورة", "صوره", "صور", "صورتها", "صورته", "صوره المنتج",
+        "شكلها", "شكله", "photo", "picture", "image", "img",
+    )
+)
+_PRODUCT_IMAGE_WORD_FORMS = frozenset().union(
+    *(token_forms(word) for word in _PRODUCT_IMAGE_WORDS)
+)
+
+# سياقات تشخيص/فحص صورة مرفقة من العميل وليست طلباً لإرسال صورة منتج.
+_PRODUCT_IMAGE_DIAGNOSIS_CUES = tuple(
+    normalize_arabic(cue)
+    for cue in (
+        "افحص", "شخص", "تشخيص", "اعراض", "علاج", "مريض", "مرض",
+        "المشكله", "فيها ايه", "ايه ده", "ما نوع", "نوع السمكه",
+        "نوع السمك", "السمكه دي", "الطيور دي", "قطتي", "سمكتي",
+        "بعتلك", "ارسلتلك", "ارسلت", "مرفقه", "المرفقه",
+        "الصوره دي", "هذه الصوره", "دي صوره",
+    )
+)
+
+_PRODUCT_IMAGE_REQUEST_VERBS = tuple(
+    normalize_arabic(cue)
+    for cue in (
+        "ابعت", "ارسل", "تبعت", "ترسل", "وريني", "عايز", "عايزه", "ممكن",
+        "فين", "هات", "اعرض", "اشوف", "شوف", "نفسي", "لو سمحت",
+        "send", "show", "want", "please", "see", "where",
+    )
+)
+
+
+def _has_product_image_word(norm_text):
+    for token in (norm_text or "").split():
+        if token_forms(token) & _PRODUCT_IMAGE_WORD_FORMS:
+            return True
+    return False
+
+
+def is_product_image_request(text):
+    """هل يطلب العميل صورة المنتج أو يشير إليها (مثل: ابعت الصورة / عايز صورتها)؟"""
+    norm = normalize_arabic(text or "")
+    if not norm:
+        return False
+    if norm in ("ابعت", "ابعتلي", "ارسل", "ارسللي") and len(norm.split()) == 1:
+        return True
+    if any(cue in norm for cue in _PRODUCT_IMAGE_DIAGNOSIS_CUES):
+        return False
+    if any(phrase in norm for phrase in _PRODUCT_IMAGE_IMPLICIT_PHRASES):
+        return True
+    if not _has_product_image_word(norm):
+        return False
+    if any(word in norm for word in ("send", "show", "want", "please", "see", "where")):
+        return True
+    if any(verb in norm for verb in _PRODUCT_IMAGE_REQUEST_VERBS):
+        return True
+    # رسالة قصيرة تقتصر على الإشارة للصورة مثل «الصورة» أو «صورتها» أو «طيب الصورة».
+    tokens = [tok for tok in norm.split() if len(tok) >= 2]
+    return len(tokens) <= 5
+
+
+def _history_texts(history, roles, max_messages=24):
+    """استخراج نصوص الرسائل الحديثة من سجل المحادثة (الأحدث أولاً)."""
+    if not history:
+        return []
+    try:
+        messages = list(history)[-max_messages:]
+    except TypeError:
+        return []
+    contents = []
+    role_set = {str(r).strip().lower() for r in roles}
+    for msg in reversed(messages):
+        if isinstance(msg, dict):
+            role = str(msg.get("role") or "").strip().lower()
+            content = str(msg.get("content") or "").strip()
+        elif isinstance(msg, str):
+            role, content = "user", msg.strip()
+        else:
+            continue
+        if role in role_set and content and not content.startswith("[صورة"):
+            contents.append(content)
+    return contents
+
+
+def resolve_product_image_item(
+    prompt,
+    items,
+    *,
+    history=None,
+    assistant_reply="",
+    allow_reply_fallback=False,
+    fallback_item=None,
+    limit=1,
+    only_available=True,
+):
+    """تحديد المنتج المطلوب إرسال صورته، مع دعم المتابعة (مثل: «ابعت الصورة»)."""
+    if not items:
+        return None
+    # أسئلة التشخيص/العلاج (حتى لو ذُكر اسم سمكة أو طير) ليست طلب صورة منتج.
+    prompt_norm = normalize_arabic(prompt or "")
+    if any(cue in prompt_norm for cue in _PRODUCT_IMAGE_DIAGNOSIS_CUES):
+        return None
+    matches = find_matching_inventory_items(
+        prompt, items, limit=limit, only_available=only_available
+    )
+    if matches:
+        return matches[0]
+
+    wants_image = is_product_image_request(prompt)
+    if not (wants_image or allow_reply_fallback):
+        return None
+
+    if wants_image:
+        for content in _history_texts(history, ("user", "human")):
+            matches = find_matching_inventory_items(
+                content, items, limit=limit, only_available=only_available
+            )
+            if matches:
+                return matches[0]
+
+    assistant_texts = []
+    if assistant_reply and (wants_image or allow_reply_fallback):
+        assistant_texts.append(str(assistant_reply))
+    if wants_image:
+        assistant_texts.extend(
+            _history_texts(history, ("assistant", "model", "bot"))
+        )
+    for content in assistant_texts:
+        matches = find_matching_inventory_items(
+            content, items, limit=2, only_available=only_available
+        )
+        if len(matches) == 1:
+            return matches[0]
+
+    # ذاكرة آخر منتج تم التعرف عليه لنفس المحادثة (مفيدة لو فُقد سجل Upstash
+    # أو توزّعت الطلبات على أكثر من عملية Vercel/Render). نُحدّث بياناته من
+    # النسخة الحالية للمخزون حتى لا نرسل صورة قديمة بعد تعديل الشيت أو حذفها.
+    if wants_image and isinstance(fallback_item, dict):
+        fallback_product = normalize_arabic(fallback_item.get("product") or "")
+        current_match = None
+        if fallback_product:
+            for current in items:
+                if not isinstance(current, dict):
+                    continue
+                if normalize_arabic(current.get("product") or "") == fallback_product:
+                    current_match = current
+                    break
+        if current_match is not None:
+            fallback_item = current_match
+            if (
+                (not only_available or fallback_item.get("available"))
+                and normalize_product_image_url(fallback_item.get("image"))
+            ):
+                return fallback_item
+    return None
+
+
+def format_product_image_caption(item):
+    """تسمية مختصرة تُرفق مع صورة المنتج في واتساب."""
+    product = str((item or {}).get("product") or "").strip()
+    price_text = format_item_price(item)
+    status = str(
+        (item or {}).get("status")
+        or ("متوفر" if (item or {}).get("available") else "غير متوفر")
+    ).strip()
+    return f"{product} — {price_text} | {status}"
+
+
+def _image_mime_from_bytes(data):
+    if not data:
+        return ""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return ""
+
+
+def _product_image_candidate_urls(image_url):
+    url = normalize_product_image_url(image_url)
+    if not url:
+        return []
+    candidates = []
+
+    def add(candidate):
+        if candidate and candidate not in candidates:
+            candidates.append(candidate)
+
+    add(url)
+    drive_id = ""
+    match = re.search(r"googleusercontent\.com/d/([a-zA-Z0-9_-]{20,})", url)
+    if match:
+        drive_id = match.group(1)
+    elif "drive.google.com" in url.lower() or "drive.usercontent.google.com" in url.lower():
+        found = re.search(r"/d/([a-zA-Z0-9_-]{20,})", url) or re.search(
+            r"[?&]id=([a-zA-Z0-9_-]{20,})", url
+        )
+        if found:
+            drive_id = found.group(1)
+    if drive_id:
+        add(f"https://lh3.googleusercontent.com/d/{drive_id}")
+        add(f"https://drive.google.com/thumbnail?id={drive_id}&sz=w1200")
+        add(f"https://drive.google.com/uc?export=download&id={drive_id}")
+    return candidates
+
+
+def download_product_image(image_url, *, timeout=6.0, max_bytes=5 * 1024 * 1024):
+    """تنزيل صورة المنتج والتحقق من أنها صورة فعلية (لرفعها كوسائط لواتساب)."""
+    last_error = None
+    for candidate in _product_image_candidate_urls(image_url):
+        try:
+            req = Request(
+                candidate,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (compatible; SouqAlzinaBot/1.0)",
+                    "Accept": "image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5",
+                },
+            )
+            with urlopen(req, timeout=timeout) as resp:
+                data = resp.read(max_bytes + 1)
+            if not data or len(data) > max_bytes:
+                continue
+            mime = _image_mime_from_bytes(data)
+            if mime:
+                return data, mime
+        except Exception as exc:
+            last_error = exc
+            continue
+    if last_error is not None:
+        print(
+            "WA_PRODUCT_IMAGE_DOWNLOAD_ERROR:",
+            safe_error_summary(last_error),
+            flush=True,
+        )
+    return None, None
+
+
+def _http_error_detail(exc, limit=240):
+    if not hasattr(exc, "read"):
+        return ""
+    try:
+        return exc.read().decode("utf-8", errors="replace")[:limit]
+    except Exception:
+        return ""
+
+
+def _build_multipart_form_data(field_name, filename, content_type, data, extra_fields=None):
+    boundary = "----SouqAlzina" + uuid.uuid4().hex
+    chunks = []
+    for key, value in (extra_fields or {}).items():
+        chunks.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{key}"\r\n\r\n'
+                f"{value}\r\n"
+            ).encode("utf-8")
+        )
+    safe_filename = re.sub(r"[^A-Za-z0-9._-]+", "_", filename or "image.jpg")
+    chunks.append(
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{field_name}"; '
+            f'filename="{safe_filename}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n"
+        ).encode("utf-8")
+    )
+    chunks.append(data or b"")
+    chunks.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    return boundary, b"".join(chunks)
+
+
+def _graph_post_json(url, payload, access_token, timeout=10.0):
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = Request(
+        url,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return {}
+    if isinstance(data, dict) and data.get("error"):
+        error_obj = data.get("error")
+        message = ""
+        if isinstance(error_obj, dict):
+            message = str(error_obj.get("message") or "")
+        raise RuntimeError(f"Graph API error: {message[:160]}")
+    return data
+
+
+def send_whatsapp_image_cloud(
+    access_token,
+    phone_number_id,
+    to_number,
+    image_url,
+    caption="",
+    *,
+    api_version="v21.0",
+    timeout=10.0,
+    download_timeout=6.0,
+):
+    """إرسال صورة منتج عبر WhatsApp Cloud API.
+
+    يفضّل تنزيل الصورة ورفعها كوسائط (media id) حتى لا يعتمد واتساب على جلب
+    روابط Google Drive بنفسه، ثم يرجع لإرسال الرابط المباشر كخطة بديلة.
+    """
+    token = str(access_token or "").strip()
+    phone_id = str(phone_number_id or "").strip()
+    recipient = str(to_number or "").strip()
+    link = normalize_product_image_url(image_url) or str(image_url or "").strip()
+    if not token or not phone_id or not recipient or not link:
+        return False
+    if not link.startswith(("http://", "https://")):
+        print("WA_IMAGE_SEND_ERROR: invalid image_url", flush=True)
+        return False
+
+    caption_clean = (caption or "").strip()[:1000]
+    base_url = f"https://graph.facebook.com/{api_version}/{phone_id}"
+
+    image_bytes, detected_mime = download_product_image(
+        link, timeout=download_timeout
+    )
+    if image_bytes and detected_mime in ("image/jpeg", "image/png"):
+        media_id = ""
+        try:
+            filename = (
+                "product_image.jpg"
+                if detected_mime == "image/jpeg"
+                else "product_image.png"
+            )
+            boundary, body = _build_multipart_form_data(
+                "file",
+                filename,
+                detected_mime,
+                image_bytes,
+                {"messaging_product": "whatsapp"},
+            )
+            req = Request(
+                f"{base_url}/media",
+                data=body,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": f"multipart/form-data; boundary={boundary}",
+                },
+                method="POST",
+            )
+            with urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+            media_data = json.loads(raw.decode("utf-8")) if raw else {}
+            media_id = str(media_data.get("id") or "").strip()
+            if not media_id:
+                print("WA_IMAGE_MEDIA_UPLOAD_ERROR: missing media id", flush=True)
+        except Exception as exc:
+            print(
+                "WA_IMAGE_MEDIA_UPLOAD_ERROR:",
+                safe_error_summary(exc),
+                _http_error_detail(exc),
+                flush=True,
+            )
+            media_id = ""
+
+        if media_id:
+            image_payload = {"id": media_id}
+            if caption_clean:
+                image_payload["caption"] = caption_clean
+            payload = {
+                "messaging_product": "whatsapp",
+                "to": recipient,
+                "type": "image",
+                "image": image_payload,
+            }
+            try:
+                _graph_post_json(
+                    f"{base_url}/messages", payload, token, timeout=timeout
+                )
+                print("WA_PRODUCT_IMAGE_SENT: media", flush=True)
+                return True
+            except Exception as exc:
+                print(
+                    "WA_IMAGE_SEND_ERROR:",
+                    safe_error_summary(exc),
+                    _http_error_detail(exc),
+                    flush=True,
+                )
+
+    image_payload = {"link": link}
+    if caption_clean:
+        image_payload["caption"] = caption_clean
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": recipient,
+        "type": "image",
+        "image": image_payload,
+    }
+    try:
+        _graph_post_json(f"{base_url}/messages", payload, token, timeout=timeout)
+        print("WA_PRODUCT_IMAGE_SENT: link", flush=True)
+        return True
+    except Exception as exc:
+        print(
+            "WA_IMAGE_SEND_ERROR:",
+            safe_error_summary(exc),
+            _http_error_detail(exc),
+            flush=True,
+        )
+        return False
 
 
 def format_inventory_text(items, max_chars=60000):
@@ -1921,10 +2553,15 @@ def format_inventory_text(items, max_chars=60000):
         note_str = f" ({notes})" if notes else ""
         spec_str = f" [مواصفات: {specs[:80]}]" if specs else ""
         alias_str = f" [أسماء بديلة: {aliases[:120]}]" if aliases else ""
+        image_str = (
+            " [صورة متاحة]"
+            if it.get("available") and normalize_product_image_url(it.get("image"))
+            else ""
+        )
 
         lines.append(
             f"- [{category}] {product} | السعر: {price} ج | الحالة: {status}"
-            f"{note_str}{spec_str}{alias_str}"
+            f"{note_str}{spec_str}{alias_str}{image_str}"
         )
 
     return "\n".join(lines)[:max_chars] or "لا توجد منتجات مسجلة حالياً."
@@ -2031,6 +2668,8 @@ def _inventory_prompt_line(item, *, compact=False):
         base += f" | ملاحظات: {notes[:110]}"
     if aliases:
         base += f" | أسماء بديلة: {aliases[:100]}"
+    if item.get("available") and normalize_product_image_url(item.get("image")):
+        base += " | صورة متاحة"
     return base
 
 

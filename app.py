@@ -39,6 +39,7 @@ from shared_core import (  # noqa: E402
     build_prompt_inventory_text,
     classify_question,
     format_price,
+    format_product_image_caption,
     get_egypt_today,
     is_food_query_intent,
     is_live_bird_intent,
@@ -47,10 +48,12 @@ from shared_core import (  # noqa: E402
     is_no_sale_animal_intent,
     matches_keyword,
     normalize_arabic as normalize,
+    normalize_product_image_url,
     parse_expiry_date,
     parse_int,
     parse_inventory_csv,
     parse_price,
+    resolve_product_image_item,
     safe_error_summary,
     token_forms,
 )
@@ -1186,6 +1189,13 @@ with tab_chat:
 
             st.markdown(msg["content"])
 
+            if msg.get("product_image_url"):
+                st.image(
+                    msg["product_image_url"],
+                    caption=msg.get("product_image_caption") or None,
+                    width=240,
+                )
+
             if msg.get("sources"):
                 _render_used_sources(msg["sources"])
 
@@ -1347,18 +1357,56 @@ if prompt:
             min_messages=DEFAULT_MODEL_HISTORY_MIN_MESSAGES,
         )
 
+        # === صورة المنتج المطابق (عند السؤال عن المنتج أو متابعة مثل «عايز الصورة») ===
+        product_image_item = None
+        try:
+            product_image_item = resolve_product_image_item(
+                prompt,
+                inventory_items,
+                history=history_for_retrieval,
+                fallback_item=st.session_state.get("last_product_image_item"),
+            )
+        except Exception as exc:
+            logging.warning(
+                "Product image resolution failed: %s",
+                safe_error_summary(exc),
+            )
+        if product_image_item is not None:
+            st.session_state["last_product_image_item"] = product_image_item
+        product_image_url = (
+            normalize_product_image_url(product_image_item.get("image"))
+            if product_image_item
+            else ""
+        )
+        product_image_caption = (
+            format_product_image_caption(product_image_item)
+            if product_image_url
+            else ""
+        )
+
+        def _render_assistant_product_image():
+            if product_image_url:
+                st.image(
+                    product_image_url,
+                    caption=product_image_caption,
+                    width=260,
+                )
+
         # === توليد رد المساعد ===
         with st.chat_message("assistant"):
 
             if guard_reply:
                 full_text = guard_reply
                 st.markdown(full_text)
+                _render_assistant_product_image()
                 assistant_sources = [SHOP_CARD_SOURCE, SHEET_SOURCE]
                 _render_used_sources(assistant_sources)
                 st.session_state.messages.append({
                     "role": "assistant",
                     "content": full_text,
                     "sources": assistant_sources,
+                    "product_image_url": product_image_url,
+                    "product_image_caption": product_image_caption,
                 })
 
             elif not groq_client and not gemini_client:
@@ -1590,12 +1638,16 @@ if prompt:
 
                 assistant_sources = kb_sources or [SHOP_CARD_SOURCE, SHEET_SOURCE]
                 _render_used_sources(assistant_sources)
+                if success:
+                    _render_assistant_product_image()
 
                 # === حفظ رد المساعد ===
                 st.session_state.messages.append({
                     "role": "assistant",
                     "content": full_text,
                     "sources": assistant_sources,
+                    "product_image_url": product_image_url if success else "",
+                    "product_image_caption": product_image_caption if success else "",
                 })
 
     # حفظ تبادل الرسالة والرد نصياً في Upstash (اختياري، دون صور).
@@ -1637,7 +1689,13 @@ with tab_shop:
 
     def render_product_card(it, key_prefix="main", show_orders_badge=False):
         with st.container(border=True):
-            c_info, c_action = st.columns([3, 1])
+            card_image_url = normalize_product_image_url(it.get("image"))
+            if card_image_url:
+                c_img, c_info, c_action = st.columns([1, 3, 1])
+                with c_img:
+                    st.image(card_image_url, width=84)
+            else:
+                c_info, c_action = st.columns([3, 1])
             with c_info:
                 badge = "🟢 متوفر" if it["available"] else "🔴 غير متوفر"
                 price_display = f"{format_price(it['price'])} جنيه" if it["price"] > 0 else (it["raw_price"] or "تواصل للسعر")

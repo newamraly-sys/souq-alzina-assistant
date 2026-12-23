@@ -29,6 +29,8 @@ from shared_core import (  # noqa: E402
     build_prompt_inventory_text,
     classify_question,
     format_inventory_text,
+    format_price,
+    format_product_image_caption,
     get_egypt_today,
     is_food_query_intent,
     is_live_bird_intent,
@@ -36,9 +38,12 @@ from shared_core import (  # noqa: E402
     is_no_sale_animal_intent,
     normalize_arabic,
     normalize_msisdn,
+    normalize_product_image_url,
     parse_inventory_csv,
     prioritize_live_fish,
+    resolve_product_image_item,
     safe_error_summary,
+    send_whatsapp_image_cloud,
     verify_meta_signature,
 )
 from knowledge_engine import build_knowledge_prompt  # noqa: E402
@@ -82,6 +87,7 @@ groq_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 PROCESSED_IDS = set()
+LAST_PRODUCT_IMAGE_BY_SENDER = {}
 INVENTORY_CACHE = {"ts": 0, "text": "", "items": [], "updated_at": 0}
 INVOICE_VISION_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"]
 INVENTORY_TTL_SECONDS = 30
@@ -386,6 +392,54 @@ def send_whatsapp_text(to_number, text):
     except Exception as e:
         print("WhatsApp send error:", safe_error_summary(e), flush=True)
 
+
+def send_whatsapp_image(to_number, image_url, caption=""):
+    recipient = str(to_number or "").strip()
+    if not WHATSAPP_TOKEN or not PHONE_NUMBER_ID or not recipient or not image_url:
+        return False
+    return send_whatsapp_image_cloud(
+        WHATSAPP_TOKEN,
+        PHONE_NUMBER_ID,
+        recipient,
+        image_url,
+        caption=caption,
+    )
+
+
+def send_product_image_for_query(sender, prompt, history=None, assistant_reply=""):
+    """إرسال صورة المنتج المطابق من عمود «رابط الصورة» إن وُجدت وكانت متاحة.
+
+    يدعم المتابعة مثل «عايز الصورة» عبر سجل المحادثة وآخر منتج مذكور لنفس المرسل.
+    """
+    try:
+        items, _ = get_inventory_snapshot()
+        cache_key = make_chat_key("last_product", sender)
+        fallback_item = LAST_PRODUCT_IMAGE_BY_SENDER.get(cache_key)
+        item = resolve_product_image_item(
+            prompt,
+            items,
+            history=history,
+            assistant_reply=assistant_reply,
+            fallback_item=fallback_item,
+        )
+        if not item:
+            return
+        if len(LAST_PRODUCT_IMAGE_BY_SENDER) > 1000:
+            LAST_PRODUCT_IMAGE_BY_SENDER.clear()
+        LAST_PRODUCT_IMAGE_BY_SENDER[cache_key] = item
+        image_url = normalize_product_image_url(item.get("image"))
+        if not image_url:
+            return
+        caption = format_product_image_caption(item)
+        sent = send_whatsapp_image(sender, image_url, caption=caption)
+        if not sent and WHATSAPP_TOKEN and PHONE_NUMBER_ID:
+            send_whatsapp_text(
+                sender,
+                f"صورة {item.get('product', '').strip()}:\n{image_url}",
+            )
+    except Exception as e:
+        print("WA_PRODUCT_IMAGE_ERROR:", safe_error_summary(e), flush=True)
+
 def _load_whatsapp_history(sender, channel="whatsapp_render"):
     """قراءة آخر 24 رسالة للمحادثة من Upstash (أو البديل المؤقت) دون كشف أي مفاتيح."""
     try:
@@ -414,6 +468,12 @@ def handle_message_async(sender, prompt, media_id=None):
     reply = generate_ai_reply(prompt, img_bytes, img_mime, history=history)
     send_whatsapp_text(sender, reply)
     _save_whatsapp_exchange(store, chat_key, prompt, reply)
+    send_product_image_for_query(
+        sender,
+        prompt,
+        history=history,
+        assistant_reply=reply,
+    )
 
 
 def handle_invoice_async(sender, media_id):

@@ -757,6 +757,251 @@ class InventoryPromptTests(unittest.TestCase):
         self.assertIn("بادجي أزرق", catalog_text)
 
 
+class ProductImageTests(unittest.TestCase):
+    IMAGE_ID = "12345678901234567890123456789012"
+    IMAGE_URL = f"https://lh3.googleusercontent.com/d/{IMAGE_ID}"
+
+    def _image_items(self):
+        bird = make_item(
+            "بادجي أزرق", "طيور زينة حية", 150, aliases="بودجي، بادجى"
+        )
+        bird["image"] = f"https://drive.google.com/thumbnail?id={self.IMAGE_ID}&sz=1000"
+        unavailable = make_item(
+            "كوكتيل رمادي", "طيور زينة حية", 600, available=False
+        )
+        unavailable["image"] = self.IMAGE_URL
+        no_image = make_item("جوبي", "أسماك وكائنات حية", 15)
+        food = make_item("دراي قطط", "طعام", 120, aliases="اكل قطط")
+        food["image"] = f'=IMAGE("{self.IMAGE_URL}")'
+        return [bird, unavailable, no_image, food]
+
+    def test_normalize_product_image_url(self):
+        self.assertEqual(
+            sc.normalize_product_image_url(
+                f"https://drive.google.com/thumbnail?id={self.IMAGE_ID}&sz=w1000"
+            ),
+            self.IMAGE_URL,
+        )
+        self.assertEqual(
+            sc.normalize_product_image_url(
+                f"https://drive.google.com/file/d/{self.IMAGE_ID}/view?usp=sharing"
+            ),
+            self.IMAGE_URL,
+        )
+        self.assertEqual(
+            sc.normalize_product_image_url(f'=IMAGE("{self.IMAGE_URL}", 4)'),
+            self.IMAGE_URL,
+        )
+        self.assertEqual(
+            sc.normalize_product_image_url("https://example.com/product.jpg"),
+            "https://example.com/product.jpg",
+        )
+        self.assertEqual(sc.normalize_product_image_url(""), "")
+        self.assertEqual(sc.normalize_product_image_url("=IMAGE(A2)"), "")
+
+    def test_parse_inventory_csv_reads_image_and_preview_fallback(self):
+        csv_text = (
+            "المنتج,القسم,السعر,التوفر,ملاحظات,تاريخ الانتهاء,عدد الطلبات,"
+            "رابط الصورة,مواصفات الغلاف,أسماء بديلة,صورة المنتج\n"
+            "دراي قطط,طعام,120,متوفر,,,0,"
+            f"{self.IMAGE_URL},,اكل قطط,\n"
+        )
+        parsed = sc.parse_inventory_csv(csv_text)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["image"], self.IMAGE_URL)
+
+        csv_preview_only = (
+            "المنتج,القسم,السعر,التوفر,رابط الصورة,صورة المنتج\n"
+            f"بادجي أزرق,طيور زينة حية,150,متوفر,,{self.IMAGE_URL}\n"
+        )
+        parsed = sc.parse_inventory_csv(csv_preview_only)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["image"], self.IMAGE_URL)
+
+    def test_find_matching_inventory_items_arabic_variants(self):
+        items = self._image_items()
+        for query in (
+            "عندك بادجي؟",
+            "بكام البادجي الأزرق؟",
+            "عندك بودجي؟",
+            "عايز أشوف بادجى",
+        ):
+            with self.subTest(query=query):
+                matches = sc.find_matching_inventory_items(query, items)
+                self.assertEqual([m["product"] for m in matches], ["بادجي أزرق"])
+
+        self.assertEqual(
+            [m["product"] for m in sc.find_matching_inventory_items("بكام دراي القطط؟", items)],
+            ["دراي قطط"],
+        )
+        # غير المتوفر أو بلا صورة لا يُرسل له إرسال صورة
+        self.assertEqual(sc.find_matching_inventory_items("عندك كوكتيل؟", items), [])
+        self.assertEqual(sc.find_matching_inventory_items("بكام جوبي؟", items), [])
+
+    def test_image_request_detection_and_follow_up_resolution(self):
+        items = self._image_items()
+        history = [
+            {"role": "user", "content": "عندك بادجي؟"},
+            {"role": "assistant", "content": "متوفر بادجي أزرق بسعر 150 جنيه."},
+        ]
+        for query in (
+            "عايز الصورة",
+            "ابعت الصورة",
+            "ابعتها",
+            "وريني صورتها",
+            "طيب الصورة",
+            "photo please",
+        ):
+            with self.subTest(query=query):
+                self.assertTrue(sc.is_product_image_request(query))
+                item = sc.resolve_product_image_item(query, items, history=history)
+                self.assertIsNotNone(item)
+                self.assertEqual(item["product"], "بادجي أزرق")
+
+        # سياق تشخيص صورة مرفقة ليس طلب صورة منتج
+        self.assertFalse(sc.is_product_image_request("افحص هذه الصورة: ما المشكلة؟"))
+        self.assertFalse(sc.is_product_image_request("الصورة دي فيها ايه؟"))
+
+        # عند غياب السجل يُستخدم آخر منتج محفوظ لنفس المحادثة
+        fallback = items[3]
+        item = sc.resolve_product_image_item(
+            "ابعت الصورة", items, fallback_item=fallback
+        )
+        self.assertIsNotNone(item)
+        self.assertEqual(item["product"], "دراي قطط")
+
+        # ذاكرة المتابعة لا ترسل صورة قديمة إذا حُذفت الصورة من المخزون الحالي
+        cleared = dict(items[3])
+        cleared["image"] = ""
+        self.assertIsNone(
+            sc.resolve_product_image_item(
+                "ابعت الصورة", [items[0], items[2], cleared], fallback_item=fallback
+            )
+        )
+
+        # السؤال المباشر عن المنتج يحل المنتج من نص السؤال
+        direct = sc.resolve_product_image_item("عندك بادجي؟", items)
+        self.assertEqual(direct["product"], "بادجي أزرق")
+
+        # سؤال تشخيص/مرض يذكر اسم المنتج لا يُرسل صورة المنتج
+        self.assertIsNone(
+            sc.resolve_product_image_item("افحص صورة البادجي، فيها ايه؟", items)
+        )
+
+    def test_inventory_text_marks_image_availability(self):
+        items = self._image_items()
+        text = sc.format_inventory_text(items)
+        self.assertIn("[صورة متاحة]", text)
+        self.assertEqual(text.count("[صورة متاحة]"), 2)
+        line = sc._inventory_prompt_line(items[0])
+        self.assertIn("صورة متاحة", line)
+        self.assertNotIn("صورة متاحة", sc._inventory_prompt_line(items[1]))
+        self.assertNotIn("صورة متاحة", sc._inventory_prompt_line(items[2]))
+
+    def test_send_whatsapp_image_cloud_prefers_media_upload(self):
+        jpeg = b"\xff\xd8\xff\xe0" + b"fake-image-data" * 8
+        calls = []
+
+        class _Resp:
+            def __init__(self, body=b""):
+                self.body = body
+
+            def read(self, n=-1):
+                if n is None or n < 0:
+                    return self.body
+                return self.body[:n]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            url = req.full_url
+            data = req.data or b""
+            calls.append((url, data, dict(req.header_items())))
+            if "googleusercontent.com" in url:
+                return _Resp(jpeg)
+            if url.endswith("/media"):
+                return _Resp(json.dumps({"id": "media_123"}).encode("utf-8"))
+            if url.endswith("/messages"):
+                return _Resp(b'{"messages":[{"id":"wamid.1"}]}')
+            raise AssertionError(f"unexpected url: {url}")
+
+        with mock.patch.object(sc, "urlopen", side_effect=fake_urlopen):
+            sent = sc.send_whatsapp_image_cloud(
+                "token-123",
+                "999",
+                "201000000000",
+                f"https://drive.google.com/thumbnail?id={self.IMAGE_ID}&sz=w1000",
+                caption="بادجي أزرق — 150 ج | متوفر",
+            )
+        self.assertTrue(sent)
+        media_calls = [c for c in calls if c[0].endswith("/media")]
+        self.assertEqual(len(media_calls), 1)
+        self.assertIn(b'name="file"', media_calls[0][1])
+        self.assertIn(b"fake-image-data", media_calls[0][1])
+        self.assertIn("multipart/form-data", media_calls[0][2].get("Content-type", ""))
+
+        message_calls = [c for c in calls if c[0].endswith("/messages")]
+        self.assertEqual(len(message_calls), 1)
+        payload = json.loads(message_calls[0][1].decode("utf-8"))
+        self.assertEqual(payload["type"], "image")
+        self.assertEqual(payload["image"]["id"], "media_123")
+        self.assertIn("بادجي أزرق", payload["image"]["caption"])
+        self.assertNotIn("link", payload["image"])
+
+    def test_send_whatsapp_image_cloud_falls_back_to_link(self):
+        payloads = []
+
+        def fake_post(url, payload, token, timeout=10.0):
+            payloads.append((url, payload, token))
+            return {}
+
+        with mock.patch.object(
+            sc, "download_product_image", return_value=(None, None)
+        ), mock.patch.object(sc, "_graph_post_json", side_effect=fake_post):
+            sent = sc.send_whatsapp_image_cloud(
+                "token-123",
+                "999",
+                "201000000000",
+                "https://example.com/product.jpg",
+                caption="منتج تجريبي",
+            )
+        self.assertTrue(sent)
+        self.assertEqual(len(payloads), 1)
+        image = payloads[0][1]["image"]
+        self.assertEqual(image["link"], "https://example.com/product.jpg")
+        self.assertEqual(image["caption"], "منتج تجريبي")
+
+    def test_streamlit_app_shows_product_images_in_cards_and_chat(self):
+        app_src = (ROOT / "app.py").read_text(encoding="utf-8")
+        for needle in (
+            "resolve_product_image_item",
+            "normalize_product_image_url",
+            "format_product_image_caption",
+            "product_image_url",
+            "_render_assistant_product_image",
+            "card_image_url",
+        ):
+            self.assertIn(needle, app_src)
+
+    def test_whatsapp_entrypoints_send_images_with_history(self):
+        for rel in ("whatsapp_bot.py", "bot/api/index.py"):
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            for needle in (
+                "resolve_product_image_item",
+                "send_whatsapp_image_cloud",
+                "send_product_image_for_query(",
+                "history=history",
+                "assistant_reply=reply",
+                "format_product_image_caption",
+            ):
+                self.assertIn(needle, src, f"{rel}: {needle}")
+            self.assertNotIn("if not img_bytes:\n        send_product_image_for_query", src, rel)
+
+
 class ConversationStoreTests(unittest.TestCase):
     def setUp(self):
         cs.reset_conversation_store()
