@@ -22,6 +22,9 @@ const TEMPLATE_CONFIG = {
   IMAGE: {
     URL_HEADER: 'رابط الصورة',
     PREVIEW_HEADER: 'صورة المنتج',
+    URL_HEADERS: ['رابط الصورة', 'رابط الصورة 2', 'رابط الصورة 3'],
+    PREVIEW_HEADERS: ['صورة المنتج', 'صورة المنتج 2', 'صورة المنتج 3'],
+    MAX_IMAGES: 3,
     FOLDER_NAME: 'صور المنتجات',
     PREVIEW_COL_WIDTH: 112,
     PREVIEW_SIZE_PX: 78,
@@ -38,11 +41,15 @@ const TEMPLATE_CONFIG = {
     'تاريخ الانتهاء',
     'عدد الطلبات',
     'رابط الصورة',
+    'رابط الصورة 2',
+    'رابط الصورة 3',
     'مواصفات الغلاف',
     'أسماء بديلة',
     'صورة المنتج',
+    'صورة المنتج 2',
+    'صورة المنتج 3',
   ],
-  WIDTHS: [220, 130, 95, 115, 220, 125, 105, 220, 210, 230, 112],
+  WIDTHS: [220, 130, 95, 115, 220, 125, 105, 220, 220, 220, 210, 230, 112, 112, 112],
   CATEGORIES: [
     'طعام',
     'رمل قطط',
@@ -74,11 +81,11 @@ const TEMPLATE_CONFIG = {
 };
 
 const EXAMPLE_ROWS = [
-  ['نيو لايف سبكترا 100 مل', 'طعام', 85, 'متوفر', 'أقراص تغذية يومية لأسماك الزينة', '2027-06-30', 0, '', '100 مل - أقراص', 'سبكترا، نيو لايف سبكترا، طعام أسماك', ''],
-  ['جوبي', 'أسماك وكائنات حية', 15, 'متوفر', '', '', 0, '', 'سمكة صغيرة - مناسبة للأحواض المجتمعية', 'سمك جوبي، جوبي', ''],
-  ['سخان حوض 100 واط', 'لوازم أسماك الزينة والمعدات', 450, 'غير متوفر', '', '', 0, '', '100 واط - مناسب حتى 120 لتر', 'سخان، هيتر', ''],
-  ['رمل قطط 5 كجم', 'رمل قطط', 120, 'متوفر', 'رمل متكتل لقطط', '2027-12-31', 0, '', '5 كجم', 'رمل لقطط، رمل قطط', ''],
-  ['طعام قطط 1 كجم', 'طعام', 180, 'متوفر', 'طعام جاف للقطط', '2027-03-15', 0, '', '1 كجم - دجاج', 'دراي قطط، أكل قطط، طعام قطط', ''],
+  ['نيو لايف سبكترا 100 مل', 'طعام', 85, 'متوفر', 'أقراص تغذية يومية لأسماك الزينة', '2027-06-30', 0, '', '', '', '100 مل - أقراص', 'سبكترا، نيو لايف سبكترا، طعام أسماك', '', '', ''],
+  ['جوبي', 'أسماك وكائنات حية', 15, 'متوفر', '', '', 0, '', '', '', 'سمكة صغيرة - مناسبة للأحواض المجتمعية', 'سمك جوبي، جوبي', '', '', ''],
+  ['سخان حوض 100 واط', 'لوازم أسماك الزينة والمعدات', 450, 'غير متوفر', '', '', 0, '', '', '', '100 واط - مناسب حتى 120 لتر', 'سخان، هيتر', '', '', ''],
+  ['رمل قطط 5 كجم', 'رمل قطط', 120, 'متوفر', 'رمل متكتل لقطط', '2027-12-31', 0, '', '', '', '5 كجم', 'رمل لقطط، رمل قطط', '', '', ''],
+  ['طعام قطط 1 كجم', 'طعام', 180, 'متوفر', 'طعام جاف للقطط', '2027-03-15', 0, '', '', '', '1 كجم - دجاج', 'دراي قطط، أكل قطط، طعام قطط', '', '', ''],
 ];
 
 const LIST_NOTES = [
@@ -108,22 +115,24 @@ const INSTRUCTION_ROWS = [
   ['normal', '• ملاحظات: نص قصير اختياري يظهر بجانب الصنف.'],
   ['normal', '• تاريخ الانتهاء: بصيغة YYYY-MM-DD (مثال: 2027-06-30) أو DD/MM/YYYY. اتركه فارغاً للأصناف غير المنتهية. الأصناف المنتهية تُستبعد تلقائياً، والتاريخ غير الصالح يُحفظ مع تحذير في السجل.'],
   ['normal', '• عدد الطلبات: اتركه 0 أو فارغاً؛ يُستخدم لترتيب «الأكثر طلباً».'],
-  ['normal', '• رابط الصورة: الصق رابط صورة (أو من قائمة «🖼️ صور المنتجات» ← «إضافة صورة للمنتج المحدد...» لرفع صورة من جهازك تلقائياً).'],
-  ['sub', '• عند الرفع تُحفظ الصورة في مجلد «صور المنتجات» على Google Drive، ويُكتب رابطها في عمود «رابط الصورة»، وتظهر داخل خلية «صورة المنتج» تلقائياً، ويرسلها البوت للعميل عند السؤال عن المنتج.'],
-  ['sub', '• لا تستخدم Insert ← Image في Google Sheets للصور التي يقرأها البوت؛ لأنها لا تكتب رابطاً نصياً في خلية «رابط الصورة». استخدم القائمة أو الصق الرابط مباشرة.'],
+  ['normal', '• رابط الصورة (و رابط الصورة 2 و 3): الصق رابط صورة (أو من قائمة «🖼️ صور المنتجات» ← «إضافة صور للمنتج المحدد...» لرفع حتى 3 صور من جهازك تلقائياً).'],
+  ['sub', '• عند الرفع تُحفظ الصور في مجلد «صور المنتجات» على Google Drive، وتُكتب روابطها في أعمدة «رابط الصورة» و«رابط الصورة 2» و«رابط الصورة 3»، وتظهر داخل خلايا «صورة المنتج» و«صورة المنتج 2» و«صورة المنتج 3» تلقائياً، ويرسلها البوت للعميل عند السؤال عن المنتج.'],
+  ['sub', '• يمكن لصق أكثر من رابط في خلية واحدة مفصولة بسطر جديد أو فاصلة؛ يوزّعها السكربت على خانات الصور الثلاث تلقائياً (وما زاد عن 3 صور يبقى في الخلية الثالثة ويقرأه البوت أيضاً).'],
+  ['sub', '• لا تستخدم Insert ← Image في Google Sheets للصور التي يقرأها البوت؛ لأنها لا تكتب روابط نصية في خلايا «رابط الصورة». استخدم القائمة أو الصق الروابط مباشرة.'],
   ['sub', '• يمكنك لصق رابط مشاركة Google Drive عادي وسيحوّله السكربت تلقائياً إلى رابط مباشر للعرض.'],
-  ['sub', '• عمود «صورة المنتج» للمعاينة فقط؛ لا تحذفه ولا تغيّر اسمه (ويُستخدم كاحتياطي إذا كانت خلية «رابط الصورة» فارغة). لتجهيز الصور القديمة دفعة واحدة استخدم «تفعيل معاينة الصور لكل التبويبات».'],
+  ['sub', '• أعمدة «صورة المنتج» و«2» و«3» للمعاينة فقط؛ لا تحذفها ولا تغيّر أسماءها (وتُستخدم كاحتياطي إذا كانت خلايا الروابط فارغة). لتجهيز الصور القديمة وأعمدة الصور الإضافية دفعة واحدة استخدم «تفعيل معاينة الصور لكل التبويبات».'],
   ['normal', '• مواصفات الغلاف: وصف مختصر (مقاس، واط، مناسب لحوض...).'],
   ['normal', '• أسماء بديلة: أسماء السوق المتداولة مفصولة بفواصل (مثال: سبكترا، نيو لايف سبكترا — أو لطعام القطط: دراي قطط، أكل قطط، طعام قطط). البوت يطابق سؤال العميل بها ويعرض اسم المنتج الرسمي وسعره، بينما يبقى اسم الصنف في «المنتج» ثابتاً.'],
   ['normal', '• نوع الطعام: اكتب نوع الحيوان بجانب كل طعام في اسم الصنف أو الملاحظات أو الأسماء البديلة (مثال: لأسماك الزينة، للقطط، للكلاب، للطيور) حتى يعرض البوت طعام النوع المسؤول عنه فقط ولا يذكر بقية الأنواع.'],
-  ['heading', 'الصور داخل الخلايا'],
-  ['normal', '• الطريقة الأسهل: حدّد أي خلية في صف المنتج (في تبويب المخزون أو العروض أو المخزون والعروض) ثم من القائمة العلوية «🖼️ صور المنتجات» ← «إضافة صورة للمنتج المحدد...».'],
-  ['sub', '• اختر صورة من جهازك أو اسحبها وأفلتها أو الصقها بـ Ctrl+V، ثم اضغط «رفع وحفظ الصورة». تُحفظ في مجلد «صور المنتجات» على Google Drive وتظهر فوراً داخل خلية «صورة المنتج» في نفس الصف.'],
-  ['sub', '• أو الصق رابط صورة مباشراً في خلية «رابط الصورة»؛ يظهر تلقائياً في خلية «صورة المنتج» ويتم ضبط ارتفاع الصف.'],
-  ['sub', '• لا تستخدم Insert ← Image للصور التي يقرأها البوت؛ الصورة المدرجة من قائمة إدراج لا تُكتب كرابط نصي في «رابط الصورة» فلا يراها البوت في CSV.'],
-  ['sub', '• لتفعيل عمود «صورة المنتج» في كل التبويبات الموجودة سابقاً دفعة واحدة: «🖼️ صور المنتجات» ← «تفعيل معاينة الصور لكل التبويبات».'],
-  ['sub', '• لمسح صورة صف: حدّد خلية في الصف ثم «🖼️ صور المنتجات» ← «مسح صورة الصف المحدد» (يمسح الرابط والمعاينة فقط ولا يحذف الملف من Drive).'],
-  ['normal', '• «رابط الصورة» يبقى كما هو ليقرأه التطبيق والبوت من CSV؛ «صورة المنتج» عمود عرض إضافي فقط. بعد حفظ السكربت في Apps Script أعد تحميل صفحة الجدول (F5) لتظهر القائمة.'],
+  ['heading', 'الصور داخل الخلايا (حتى 3 صور للمنتج)'],
+  ['normal', '• الطريقة الأسهل: حدّد أي خلية في صف المنتج (في تبويب المخزون أو العروض أو المخزون والعروض) ثم من القائمة العلوية «🖼️ صور المنتجات» ← «إضافة صور للمنتج المحدد...».'],
+  ['sub', '• اختر صورة أو أكثر (حتى 3 صور إجمالاً للمنتج) أو اسحبها وأفلتها أو الصقها بـ Ctrl+V، ثم اضغط «رفع وحفظ الصور». تُحفظ في مجلد «صور المنتجات» على Google Drive وتظهر فوراً داخل خلايا «صورة المنتج» و«صورة المنتج 2» و«صورة المنتج 3» في نفس الصف.'],
+  ['sub', '• يمكنك إضافة صور جديدة لصف به صور سابقة حتى يكتمل العدد (3 صور)، أو اختيار «استبدال الصور الحالية» لاستبدالها كلها.'],
+  ['sub', '• أو الصق رابط صورة مباشراً (أو أكثر من رابط مفصولاً بسطر) في خلايا «رابط الصورة» / «رابط الصورة 2» / «رابط الصورة 3»؛ تظهر تلقائياً في خلايا المعاينة ويتم ضبط ارتفاع الصف.'],
+  ['sub', '• لا تستخدم Insert ← Image للصور التي يقرأها البوت؛ الصورة المدرجة من قائمة إدراج لا تُكتب كروابط نصية في خلايا «رابط الصورة» فلا يراها البوت في CSV.'],
+  ['sub', '• لتفعيل أعمدة الصور والمعاينة في كل التبويبات الموجودة سابقاً دفعة واحدة: «🖼️ صور المنتجات» ← «تفعيل معاينة الصور لكل التبويبات» (يضيف أي أعمدة صور ناقصة دون حذف البيانات).'],
+  ['sub', '• لمسح كل صور صف: حدّد خلية في الصف ثم «🖼️ صور المنتجات» ← «مسح صور الصف المحدد» (يمسح الروابط والمعاينات فقط ولا يحذف الملفات من Drive).'],
+  ['normal', '• أعمدة «رابط الصورة» و«رابط الصورة 2» و«رابط الصورة 3» تبقى كما هي ليقرأها التطبيق والبوت من CSV؛ أعمدة «صورة المنتج» و«2» و«3» للمعاينة فقط. عند السؤال عن المنتج يرسل البوت أول 3 صور كحد أقصى مع ترقيم (1/N) عند تعدد الصور (والصورة المفردة بدون ترقيم)، وعند طلب «صور تانية» يرسل ما بعد الثالثة إن وُجد وإلا يرد بأنه لا توجد صور إضافية. بعد حفظ السكربت في Apps Script أعد تحميل صفحة الجدول (F5) لتظهر القائمة.'],
   ['blank', ''],
   ['heading', 'ملاحظات مهمة'],
   ['normal', '• صف واحد لكل صنف، وبدون صفوف فارغة في المنتصف، وبدون تكرار نفس المنتج.'],
@@ -140,12 +149,12 @@ function onOpen() {
   try {
     const ui = SpreadsheetApp.getUi();
     ui.createMenu('🖼️ صور المنتجات')
-      .addItem('إضافة صورة للمنتج المحدد...', 'openProductImageDialog')
+      .addItem('إضافة صور للمنتج المحدد...', 'openProductImageDialog')
       .addItem('تفعيل معاينة الصور لكل التبويبات', 'setupProductImagePreview')
-      .addItem('مسح صورة الصف المحدد', 'clearSelectedProductImage')
+      .addItem('مسح صور الصف المحدد', 'clearSelectedProductImage')
       .addToUi();
     ui.createMenu('قالب المخزون')
-      .addItem('🖼️ إضافة صورة للمنتج المحدد...', 'openProductImageDialog')
+      .addItem('🖼️ إضافة صور للمنتج المحدد...', 'openProductImageDialog')
       .addSeparator()
       .addItem('بناء / إعادة بناء القالب', 'buildInventoryTemplate')
       .addSeparator()
@@ -360,7 +369,7 @@ function prepareSheet_(ss, name) {
   sheet.setFrozenColumns(0);
   sheet.setRightToLeft(true);
 
-  // التأكد من كفاية الصفوف والأعمدة للقالب (المخزون يحتاج 501 صف × 11 عموداً)
+  // التأكد من كفاية الصفوف والأعمدة للقالب (المخزون يحتاج 501 صف × 15 عموداً)
   const minRows = TEMPLATE_CONFIG.DATA_ROWS + 1;
   const minCols = TEMPLATE_CONFIG.HEADERS.length;
   if (sheet.getMaxRows() < minRows) {
@@ -435,26 +444,33 @@ function buildInventorySheet_(sheet) {
   sheet.setFrozenRows(1);
   sheet.setFrozenColumns(0);
 
-  const urlCol = cfg.HEADERS.indexOf(cfg.IMAGE.URL_HEADER) + 1;
-  const previewCol = cfg.HEADERS.indexOf(cfg.IMAGE.PREVIEW_HEADER) + 1;
+  // أعمدة صور المنتجات والمعاينة داخل الخلايا: =IMAGE(...)
+  const imgInfo = ensureProductImageColumns_(sheet);
   const centerCols = [2, 3, 4, 6, 7];
-  if (previewCol > 0) centerCols.push(previewCol);
+  if (imgInfo) {
+    for (let p = 0; p < imgInfo.previewCols.length; p++) {
+      centerCols.push(imgInfo.previewCols[p]);
+    }
+  }
 
   const dataRange = sheet.getRange(2, 1, rows, totalCols);
   styleDataRange_(dataRange, centerCols);
 
-  // عمود معاينة الصور داخل الخلايا: =IMAGE(رابط الصورة)
-  if (urlCol > 0 && previewCol > 0) {
-    const previewFormulas = [];
-    for (let r = 2; r <= rows + 1; r++) {
-      previewFormulas.push([buildProductPreviewFormula_(columnLetter_(urlCol) + r)]);
+  if (imgInfo) {
+    for (let p = 0; p < imgInfo.previewCols.length; p++) {
+      const previewCol = imgInfo.previewCols[p];
+      const urlColLetter = columnLetter_(imgInfo.urlCols[p]);
+      const previewFormulas = [];
+      for (let r = 2; r <= rows + 1; r++) {
+        previewFormulas.push([buildProductPreviewFormula_(urlColLetter + r)]);
+      }
+      const previewRange = sheet.getRange(2, previewCol, rows, 1);
+      previewRange.setFormulas(previewFormulas);
+      previewRange
+        .setHorizontalAlignment('center')
+        .setVerticalAlignment('middle');
+      sheet.setColumnWidth(previewCol, cfg.IMAGE.PREVIEW_COL_WIDTH);
     }
-    const previewRange = sheet.getRange(2, previewCol, rows, 1);
-    previewRange.setFormulas(previewFormulas);
-    previewRange
-      .setHorizontalAlignment('center')
-      .setVerticalAlignment('middle');
-    sheet.setColumnWidth(previewCol, cfg.IMAGE.PREVIEW_COL_WIDTH);
   }
 
   // تنسيقات الأرقام والتواريخ
@@ -660,10 +676,11 @@ function buildInstructionsSheet_(sheet) {
 // ==========================================
 
 /**
- * عند كتابة/لصق رابط صورة في عمود «رابط الصورة»:
- * - يحوّل روابط مشاركة Google Drive إلى رابط مباشر للعرض.
- * - ينشئ عمود «صورة المنتج» تلقائياً إن لم يكن موجوداً.
- * - يكتب صيغة =IMAGE() داخل خلية المعاينة ويضبط ارتفاع الصف.
+ * عند كتابة/لصق رابط صورة في أي من أعمدة «رابط الصورة» و«رابط الصورة 2/3»:
+ * - يحوّل روابط مشاركة Google Drive إلى روابط مباشرة للعرض.
+ * - يوزّع الروابط المتعددة في الخلية الواحدة على خانات الصور الثلاث.
+ * - ينشئ أعمدة الصور والمعاينة الناقصة تلقائياً إن لم تكن موجودة.
+ * - يكتب صيغ =IMAGE() داخل خلايا المعاينة ويضبط ارتفاع الصف.
  */
 function onEdit(e) {
   try {
@@ -679,69 +696,35 @@ function onEdit(e) {
     ) {
       return;
     }
-    const urlCol = findHeaderCol_(sheet, cfg.IMAGE.URL_HEADER);
-    if (urlCol === -1) return;
+    if (findHeaderCol_(sheet, cfg.IMAGE.URL_HEADER) === -1) return;
+
     const startCol = e.range.getColumn();
     const endCol = startCol + e.range.getNumColumns() - 1;
-    if (urlCol < startCol || urlCol > endCol) return;
+    let touchesImageUrl = false;
+    for (let i = 0; i < cfg.IMAGE.URL_HEADERS.length; i++) {
+      const col = findHeaderCol_(sheet, cfg.IMAGE.URL_HEADERS[i]);
+      if (col !== -1 && col >= startCol && col <= endCol) {
+        touchesImageUrl = true;
+        break;
+      }
+    }
+    if (!touchesImageUrl) return;
 
     const editStartRow = e.range.getRow();
     const editEndRow = editStartRow + e.range.getNumRows() - 1;
     const startRow = Math.max(editStartRow, 2);
     if (editEndRow < startRow) return;
 
-    const info = ensurePreviewColumn_(sheet, urlCol);
-    const previewCol = info.previewCol;
-    const numRows = editEndRow - startRow + 1;
-    const urlRange = sheet.getRange(startRow, urlCol, numRows, 1);
-    const values = urlRange.getValues();
-    const cellFormulas = urlRange.getFormulas();
-    const formulas = [];
-    const hasImageFlags = [];
-    const changedLinks = [];
-
-    for (let i = 0; i < numRows; i++) {
-      const row = startRow + i;
-      let raw = values[i][0] === null || values[i][0] === undefined ? '' : String(values[i][0]).trim();
-      const formulaText = cellFormulas[i][0] || '';
-      let extracted = '';
-      if (formulaText) {
-        extracted = extractUrlFromImageFormula_(formulaText);
-      }
-      if (extracted) {
-        const normalizedFormulaUrl = normalizeProductImageUrl_(extracted);
-        changedLinks.push({ row: row, value: normalizedFormulaUrl });
-        raw = normalizedFormulaUrl;
-      } else if (raw && raw.charAt(0) !== '=') {
-        const normalized = normalizeProductImageUrl_(raw);
-        if (normalized && normalized !== raw) {
-          changedLinks.push({ row: row, value: normalized });
-          raw = normalized;
-        }
-      }
-      formulas.push([buildProductPreviewFormula_(columnLetter_(urlCol) + row)]);
-      hasImageFlags.push(raw !== '');
-    }
-
-    changedLinks.forEach(function (item) {
-      sheet.getRange(item.row, urlCol).setValue(item.value);
-    });
-
-    const previewRange = sheet.getRange(startRow, previewCol, numRows, 1);
-    previewRange.setFormulas(formulas);
-    previewRange
-      .setHorizontalAlignment('center')
-      .setVerticalAlignment('middle');
-    if (info.created) sheet.setColumnWidth(previewCol, cfg.IMAGE.PREVIEW_COL_WIDTH);
-
-    applyImageRowHeights_(sheet, startRow, hasImageFlags, numRows <= 30);
+    const info = ensureProductImageColumns_(sheet);
+    if (!info) return;
+    normalizeProductImageRows_(sheet, info, startRow, editEndRow - startRow + 1);
   } catch (err) {
     // لا نُفشل التعديل اليدوي بسبب خطأ في المعاينة
   }
 }
 
 /**
- * يفتح نافذة اختيار/لصق صورة لصف المنتج المحدد حالياً.
+ * يفتح نافذة اختيار/لصق صورة أو أكثر (حتى 3 صور) لصف المنتج المحدد حالياً.
  */
 function openProductImageDialog() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -749,8 +732,7 @@ function openProductImageDialog() {
   const cfg = TEMPLATE_CONFIG;
   const ui = SpreadsheetApp.getUi();
 
-  const urlCol = findHeaderCol_(sheet, cfg.IMAGE.URL_HEADER);
-  if (urlCol === -1) {
+  if (findHeaderCol_(sheet, cfg.IMAGE.URL_HEADER) === -1) {
     ui.alert(
       'صور المنتجات',
       'تبويب «' + sheet.getName() + '» لا يحتوي على عمود «' + cfg.IMAGE.URL_HEADER + '».',
@@ -770,28 +752,29 @@ function openProductImageDialog() {
     return;
   }
 
+  const infoCols = ensureProductImageColumns_(sheet);
   const productCol = findHeaderCol_(sheet, 'المنتج');
   let product = '';
   if (productCol !== -1) {
     product = String(sheet.getRange(row, productCol).getValue() || '').trim();
   }
-  let currentUrl = String(sheet.getRange(row, urlCol).getValue() || '').trim();
-  if (currentUrl && currentUrl.charAt(0) === '=') currentUrl = '';
+  const currentUrls = readRowImageUrls_(sheet, row, infoCols.urlCols);
 
   const info = {
     sheetName: sheet.getName(),
     row: row,
     product: product,
-    currentUrl: normalizeProductImageUrl_(currentUrl),
+    currentUrls: currentUrls,
+    maxImages: cfg.IMAGE.MAX_IMAGES,
   };
   const output = HtmlService.createHtmlOutput(buildProductImageDialogHtml_(info))
-    .setWidth(470)
-    .setHeight(610);
-  ui.showModalDialog(output, 'إدراج صورة المنتج');
+    .setWidth(560)
+    .setHeight(740);
+  ui.showModalDialog(output, 'إدراج صور المنتج');
 }
 
 /**
- * يرفع الصورة المختارة من نافذة الحوار إلى Drive ويكتب رابطها وصيغة عرضها في الصف.
+ * يرفع الصور المختارة من نافذة الحوار إلى Drive ويكتب روابطها وصيغ عرضها في الصف.
  */
 function uploadProductImageFromDialog(payload) {
   try {
@@ -807,72 +790,132 @@ function uploadProductImageFromDialog(payload) {
     const row = parseInt(payload.row, 10);
     if (!row || row < 2) return { ok: false, error: 'لم يتم تحديد صف صالح.' };
 
-    const urlCol = findHeaderCol_(sheet, imgCfg.URL_HEADER);
-    if (urlCol === -1) {
+    const info = ensureProductImageColumns_(sheet);
+    if (!info) {
       return { ok: false, error: 'لم يُعثر على عمود «' + imgCfg.URL_HEADER + '» في التبويب.' };
     }
 
-    const mime = String(payload.mimeType || 'image/jpeg').toLowerCase();
-    if (mime.indexOf('image/') !== 0) {
-      return { ok: false, error: 'نوع الملف غير مدعوم؛ اختر صورة JPG أو PNG أو WebP.' };
+    const filesPayload = Array.isArray(payload.images) ? payload.images : [];
+    if (!filesPayload.length && payload.base64) {
+      filesPayload.push({
+        base64: payload.base64,
+        mimeType: payload.mimeType,
+        fileName: payload.fileName,
+      });
+    }
+    if (!filesPayload.length) return { ok: false, error: 'لم يتم استلام أي صورة.' };
+
+    let existingUrls = readRowImageUrls_(sheet, row, info.urlCols);
+    if (payload.replaceExisting === true) existingUrls = [];
+    const availableSlots = Math.max(0, imgCfg.MAX_IMAGES - existingUrls.length);
+    if (availableSlots === 0) {
+      return {
+        ok: false,
+        error:
+          'هذا الصف يحتوي بالفعل على ' + imgCfg.MAX_IMAGES +
+          ' صور؛ فعّل خيار «استبدال الصور الحالية» لاستبدالها.',
+      };
+    }
+    if (filesPayload.length > availableSlots) {
+      return {
+        ok: false,
+        error:
+          'المتبقي لهذا المنتج ' + availableSlots + ' صورة فقط من أصل ' + imgCfg.MAX_IMAGES +
+          '؛ اختر عدداً أقل أو فعّل «استبدال الصور الحالية».',
+      };
     }
 
-    const base64 = String(payload.base64 || '')
-      .replace(/^data:[^;]+;base64,/i, '')
-      .replace(/\s+/g, '');
-    if (!base64) return { ok: false, error: 'لم يتم استلام صورة.' };
-
-    let bytes;
-    try {
-      bytes = Utilities.base64Decode(base64);
-    } catch (decodeErr) {
-      return { ok: false, error: 'تعذر فك ترميز الصورة.' };
-    }
-    if (!bytes || !bytes.length) return { ok: false, error: 'ملف الصورة فارغ.' };
-    if (bytes.length > imgCfg.MAX_UPLOAD_BYTES) {
-      return { ok: false, error: 'حجم الصورة أكبر من الحد المسموح (8 ميجابايت).' };
+    // التحقق من جميع الملفات أولاً قبل رفع أي منها حتى لا يُرفع جزء فقط عند وجود خطأ.
+    const prepared = [];
+    for (let i = 0; i < filesPayload.length; i++) {
+      const item = filesPayload[i] || {};
+      const mime = String(item.mimeType || 'image/jpeg').toLowerCase();
+      if (mime.indexOf('image/') !== 0) {
+        return { ok: false, error: 'نوع أحد الملفات غير مدعوم؛ اختر صور JPG أو PNG أو WebP.' };
+      }
+      const base64 = String(item.base64 || '')
+        .replace(/^data:[^;]+;base64,/i, '')
+        .replace(/\s+/g, '');
+      if (!base64) {
+        return { ok: false, error: 'ملف الصورة رقم ' + (i + 1) + ' فارغ.' };
+      }
+      let bytes;
+      try {
+        bytes = Utilities.base64Decode(base64);
+      } catch (decodeErr) {
+        return { ok: false, error: 'تعذر فك ترميز الصورة رقم ' + (i + 1) + '.' };
+      }
+      if (!bytes || !bytes.length) {
+        return { ok: false, error: 'ملف الصورة رقم ' + (i + 1) + ' فارغ.' };
+      }
+      if (bytes.length > imgCfg.MAX_UPLOAD_BYTES) {
+        return {
+          ok: false,
+          error: 'حجم الصورة رقم ' + (i + 1) + ' أكبر من الحد المسموح (8 ميجابايت).',
+        };
+      }
+      const ext =
+        mime.indexOf('png') !== -1
+          ? 'png'
+          : (mime.indexOf('webp') !== -1 ? 'webp' : 'jpg');
+      prepared.push({ bytes: bytes, mime: mime, ext: ext });
     }
 
     const productCol = findHeaderCol_(sheet, 'المنتج');
-    let product = productCol !== -1 ? String(sheet.getRange(row, productCol).getValue() || '').trim() : '';
+    const product = productCol !== -1
+      ? String(sheet.getRange(row, productCol).getValue() || '').trim()
+      : '';
     const safeName = safeImageFileName_(product || ('منتج_صف_' + row));
     const timeZone = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone();
     const stamp = Utilities.formatDate(new Date(), timeZone, 'yyyyMMdd_HHmmss');
-    const ext = mime.indexOf('png') !== -1 ? 'png' : (mime.indexOf('webp') !== -1 ? 'webp' : 'jpg');
-
     const folder = getProductImagesFolder_(ss);
-    const file = folder.createFile(
-      Utilities.newBlob(bytes, mime, 'صورة_' + safeName + '_' + stamp + '.' + ext)
-    );
 
+    const newUrls = [];
     let warning = '';
-    try {
-      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-    } catch (shareErr) {
-      warning =
-        'تم حفظ الصورة، لكن تعذر ضبط المشاركة العامة تلقائياً؛ ' +
-        'شارك مجلد «' + imgCfg.FOLDER_NAME + '» يدوياً بصلاحية «أي شخص لديه الرابط - عارض».';
+    for (let i = 0; i < prepared.length; i++) {
+      const entry = prepared[i];
+      const file = folder.createFile(
+        Utilities.newBlob(
+          entry.bytes,
+          entry.mime,
+          'صورة_' + safeName + '_' + stamp + '_' + (i + 1) + '.' + entry.ext
+        )
+      );
+      try {
+        file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      } catch (shareErr) {
+        warning =
+          'تم حفظ الصور، لكن تعذر ضبط المشاركة العامة تلقائياً؛ ' +
+          'شارك مجلد «' + imgCfg.FOLDER_NAME + '» يدوياً بصلاحية «أي شخص لديه الرابط - عارض».';
+      }
+      newUrls.push('https://drive.google.com/thumbnail?id=' + file.getId() + '&sz=w1000');
     }
 
-    const url = 'https://drive.google.com/thumbnail?id=' + file.getId() + '&sz=w1000';
-    const previewInfo = ensurePreviewColumn_(sheet, urlCol);
-    sheet.getRange(row, urlCol).setValue(url);
-    setPreviewFormulaForRow_(sheet, row, urlCol, previewInfo.previewCol);
-    sheet.setRowHeight(row, imgCfg.ROW_HEIGHT);
-
+    const allUrls = writeRowImageUrls_(sheet, row, info, existingUrls.concat(newUrls));
     try {
-      ss.toast('تم إدراج صورة المنتج في الصف ' + row + ' بنجاح.', 'صور المنتجات', 5);
+      ss.toast(
+        'تم حفظ ' + newUrls.length + ' صورة للمنتج في الصف ' + row +
+          ' (الإجمالي: ' + allUrls.length + ').',
+        'صور المنتجات',
+        5
+      );
     } catch (toastErr) {}
 
-    return { ok: true, url: url, warning: warning };
+    return {
+      ok: true,
+      urls: allUrls,
+      added: newUrls.length,
+      total: allUrls.length,
+      warning: warning,
+    };
   } catch (err) {
     return { ok: false, error: err && err.message ? err.message : String(err) };
   }
 }
 
 /**
- * يجهّز/يحدّث عمود «صورة المنتج» وصيغ المعاينة لكل التبويبات التي تحتوي «رابط الصورة»
- * (مثل المخزون، المخزون والعروض، العروض) دون حذف أي بيانات.
+ * يجهّز/يحدّث أعمدة الصور (رابط الصورة 2/3) وأعمدة المعاينة وصيغها لكل التبويبات
+ * التي تحتوي «رابط الصورة» (مثل المخزون، المخزون والعروض، العروض) دون حذف أي بيانات.
  */
 function setupProductImagePreview() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -880,7 +923,7 @@ function setupProductImagePreview() {
   const imgCfg = cfg.IMAGE;
   let sheetsCount = 0;
   let rowsWithImages = 0;
-  let changedLinks = 0;
+  let addedColumns = 0;
 
   ss.getSheets().forEach(function (sheet) {
     const name = sheet.getName();
@@ -892,80 +935,30 @@ function setupProductImagePreview() {
     ) {
       return;
     }
-    const urlCol = findHeaderCol_(sheet, imgCfg.URL_HEADER);
-    if (urlCol === -1) return;
+    if (findHeaderCol_(sheet, imgCfg.URL_HEADER) === -1) return;
 
-    const info = ensurePreviewColumn_(sheet, urlCol);
-    const previewCol = info.previewCol;
+    const beforeLastCol = Math.max(sheet.getLastColumn(), 0);
+    const info = ensureProductImageColumns_(sheet);
+    if (!info) return;
+    addedColumns += Math.max(0, sheet.getLastColumn() - beforeLastCol);
+
     const lastRow = Math.max(sheet.getLastRow(), 2);
     const count = Math.max(lastRow - 1, 1);
-    const urlRange = sheet.getRange(2, urlCol, count, 1);
-    const urlValues = urlRange.getValues();
-    const urlFormulas = urlRange.getFormulas();
-    const previewFormulas = [];
-    const filledRows = [];
-    const changedCells = [];
+    normalizeProductImageRows_(sheet, info, 2, count);
 
+    const urlValues = sheet.getRange(2, info.urlCols[0], count, 1).getValues();
     for (let i = 0; i < count; i++) {
-      const row = i + 2;
-      let raw = urlValues[i][0] === null || urlValues[i][0] === undefined ? '' : String(urlValues[i][0]).trim();
-      const formulaText = urlFormulas[i][0] || '';
-      let extracted = '';
-      if (formulaText) {
-        extracted = extractUrlFromImageFormula_(formulaText);
-      }
-      if (extracted) {
-        const normalizedFormulaUrl = normalizeProductImageUrl_(extracted);
-        changedCells.push({ row: row, value: normalizedFormulaUrl });
-        raw = normalizedFormulaUrl;
-        changedLinks++;
-      } else if (raw && raw.charAt(0) !== '=') {
-        const normalized = normalizeProductImageUrl_(raw);
-        if (normalized && normalized !== raw) {
-          changedCells.push({ row: row, value: normalized });
-          raw = normalized;
-          changedLinks++;
-        }
-      }
-      previewFormulas.push([buildProductPreviewFormula_(columnLetter_(urlCol) + row)]);
-      if (raw) {
-        filledRows.push(row);
-        rowsWithImages++;
-      }
+      if (String(urlValues[i][0] || '').trim()) rowsWithImages++;
     }
-
-    changedCells.forEach(function (item) {
-      sheet.getRange(item.row, urlCol).setValue(item.value);
-    });
-
-    const previewRange = sheet.getRange(2, previewCol, count, 1);
-    previewRange.setFormulas(previewFormulas);
-    previewRange
-      .setHorizontalAlignment('center')
-      .setVerticalAlignment('middle');
-    sheet.setColumnWidth(previewCol, imgCfg.PREVIEW_COL_WIDTH);
-
-    if (filledRows.length) {
-      let runStart = filledRows[0];
-      let prev = filledRows[0];
-      for (let j = 1; j < filledRows.length; j++) {
-        const r = filledRows[j];
-        if (r === prev + 1) {
-          prev = r;
-          continue;
-        }
-        sheet.setRowHeights(runStart, prev - runStart + 1, imgCfg.ROW_HEIGHT);
-        runStart = r;
-        prev = r;
-      }
-      sheet.setRowHeights(runStart, prev - runStart + 1, imgCfg.ROW_HEIGHT);
+    for (let p = 0; p < info.previewCols.length; p++) {
+      sheet.setColumnWidth(info.previewCols[p], imgCfg.PREVIEW_COL_WIDTH);
     }
     sheetsCount++;
   });
 
   const msg = sheetsCount
-    ? 'تم تفعيل معاينة الصور في ' + sheetsCount + ' تبويب — ' + rowsWithImages + ' صف يحتوي صورة' +
-      (changedLinks ? ' (حُوّل ' + changedLinks + ' رابط Drive إلى رابط مباشر).' : '.')
+    ? 'تم تفعيل معاينة الصور في ' + sheetsCount + ' تبويب — ' + rowsWithImages + ' صف يحتوي صور' +
+      (addedColumns ? ' (أُضيف ' + addedColumns + ' عمود صور/معاينة).' : '.')
     : 'لم يُعثر على أي تبويب يحتوي عمود «' + imgCfg.URL_HEADER + '».';
   try {
     ss.toast(msg, 'صور المنتجات', 7);
@@ -974,7 +967,7 @@ function setupProductImagePreview() {
 }
 
 /**
- * يمسح صورة الصف المحدد (الرابط والمعاينة فقط، دون حذف الملف من Drive).
+ * يمسح كل صور الصف المحدد (روابط الصور والمعاينات فقط، دون حذف الملفات من Drive).
  */
 function clearSelectedProductImage() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -982,33 +975,43 @@ function clearSelectedProductImage() {
   const cfg = TEMPLATE_CONFIG;
   const ui = SpreadsheetApp.getUi();
 
-  const urlCol = findHeaderCol_(sheet, cfg.IMAGE.URL_HEADER);
-  if (urlCol === -1) {
-    ui.alert('مسح صورة المنتج', 'تبويب «' + sheet.getName() + '» لا يحتوي على عمود «' + cfg.IMAGE.URL_HEADER + '».', ui.Button.OK);
+  if (findHeaderCol_(sheet, cfg.IMAGE.URL_HEADER) === -1) {
+    ui.alert(
+      'مسح صور المنتج',
+      'تبويب «' + sheet.getName() + '» لا يحتوي على عمود «' + cfg.IMAGE.URL_HEADER + '».',
+      ui.Button.OK
+    );
     return;
   }
   const active = sheet.getActiveRange();
   const row = active ? active.getRow() : 0;
   if (!row || row < 2) {
-    ui.alert('مسح صورة المنتج', 'حدّد خلية داخل صف المنتج المطلوب أولاً.', ui.Button.OK);
+    ui.alert('مسح صور المنتج', 'حدّد خلية داخل صف المنتج المطلوب أولاً.', ui.Button.OK);
     return;
   }
+  const info = ensureProductImageColumns_(sheet);
+  if (!info) return;
   const productCol = findHeaderCol_(sheet, 'المنتج');
-  const product = productCol !== -1 ? String(sheet.getRange(row, productCol).getValue() || '').trim() : '';
+  const product = productCol !== -1
+    ? String(sheet.getRange(row, productCol).getValue() || '').trim()
+    : '';
   const label = product || ('الصف ' + row);
+  const existingUrls = readRowImageUrls_(sheet, row, info.urlCols);
+  if (!existingUrls.length) {
+    ui.alert('مسح صور المنتج', 'لا توجد صور محفوظة لـ «' + label + '».', ui.Button.OK);
+    return;
+  }
   const answer = ui.alert(
-    'مسح صورة المنتج',
-    'هل تريد مسح صورة «' + label + '» من الخلية المخصصة؟\n(لن يُحذف ملف الصورة من Google Drive)',
+    'مسح صور المنتج',
+    'هل تريد مسح كل صور «' + label + '» (' + existingUrls.length + ' صورة) من الخلايا المخصصة؟\n' +
+      '(لن تُحذف ملفات الصور من Google Drive)',
     ui.Button.YES_NO
   );
   if (answer !== ui.Button.YES) return;
 
-  const previewInfo = ensurePreviewColumn_(sheet, urlCol);
-  sheet.getRange(row, urlCol).clearContent();
-  setPreviewFormulaForRow_(sheet, row, urlCol, previewInfo.previewCol);
-  sheet.setRowHeight(row, cfg.IMAGE.DEFAULT_ROW_HEIGHT);
+  writeRowImageUrls_(sheet, row, info, []);
   try {
-    ss.toast('تم مسح صورة «' + label + '».', 'صور المنتجات', 4);
+    ss.toast('تم مسح صور «' + label + '».', 'صور المنتجات', 4);
   } catch (toastErr) {}
 }
 
@@ -1018,7 +1021,7 @@ function clearSelectedProductImage() {
 function extractUrlFromImageFormula_(formula) {
   const text = String(formula || '').trim();
   if (!text || text.charAt(0) !== '=') return '';
-  const match = text.match(/^=\s*IMAGE\s*\(\s*["']([^"']+)["']/i);
+  const match = text.match(/^=\s*(?:IMAGE|HYPERLINK)\s*\(\s*["']([^"']+)["']/i);
   return match && match[1] ? String(match[1]).trim() : '';
 }
 
@@ -1041,6 +1044,73 @@ function normalizeProductImageUrl_(value) {
 }
 
 /**
+ * يستخرج كل روابط الصور الصالحة من قيمة خلية (رابط واحد أو أكثر مفصولة بسطر/فاصلة/مسافة)
+ * أو من صيغة =IMAGE("..."). يوحّد روابط Google Drive ويحذف التكرار مع الحفاظ على الترتيب.
+ */
+function extractImageUrls_(value) {
+  const text = value === null || value === undefined ? '' : String(value).trim();
+  if (!text) return [];
+  const urls = [];
+  const seen = {};
+  const add = function (raw) {
+    const normalized = normalizeProductImageUrl_(raw);
+    if (!normalized || !/^https?:\/\//i.test(normalized)) return;
+    if (seen[normalized]) return;
+    seen[normalized] = true;
+    urls.push(normalized);
+  };
+  if (text.charAt(0) === '=') {
+    const fromFormula = extractUrlFromImageFormula_(text);
+    if (fromFormula) add(fromFormula);
+    return urls;
+  }
+  const matches = text.match(/https?:\/\/[^\s,;،؛|"'<>()]+/gi) || [];
+  for (let i = 0; i < matches.length; i++) add(matches[i]);
+  return urls;
+}
+
+function normalizeImageUrlList_(urls) {
+  const out = [];
+  const seen = {};
+  const list = Array.isArray(urls) ? urls : [urls];
+  for (let i = 0; i < list.length; i++) {
+    const found = extractImageUrls_(list[i]);
+    for (let j = 0; j < found.length; j++) {
+      if (seen[found[j]]) continue;
+      seen[found[j]] = true;
+      out.push(found[j]);
+    }
+  }
+  return out;
+}
+
+/**
+ * يوزّع الروابط على خانات الصور: الأولى والثانية منفردتين، وما زاد عن الحد
+ * (3 صور) يُحفظ في الخانة الأخيرة مفصولاً بسطر جديد ليقرأه البوت أيضاً.
+ */
+function splitImageUrlsForCells_(urls, maxImages) {
+  const list = normalizeImageUrlList_(urls || []);
+  const limit = Math.max(1, maxImages || TEMPLATE_CONFIG.IMAGE.MAX_IMAGES);
+  const cells = [];
+  for (let i = 0; i < limit; i++) {
+    if (i === limit - 1) {
+      cells.push(list.slice(i).join('\n'));
+    } else {
+      cells.push(list[i] || '');
+    }
+  }
+  return cells;
+}
+
+function extractCellImageUrls_(value, formula) {
+  const formulaText = String(formula || '').trim();
+  if (formulaText.charAt(0) === '=') {
+    return extractImageUrls_(formulaText);
+  }
+  return extractImageUrls_(value);
+}
+
+/**
  * صيغة عرض الصورة داخل خلية «صورة المنتج» (تظهر فارغة إذا لم يوجد رابط).
  */
 function buildProductPreviewFormula_(urlCellA1) {
@@ -1054,6 +1124,33 @@ function setPreviewFormulaForRow_(sheet, row, urlCol, previewCol) {
   previewCell
     .setHorizontalAlignment('center')
     .setVerticalAlignment('middle');
+}
+
+/**
+ * يضيف عموداً بعنوان محدد في نهاية أعمدة العناوين إن لم يكن موجوداً (دون حذف بيانات).
+ */
+function ensureImageColumnByHeader_(sheet, header, styleSourceCol, width) {
+  let col = findHeaderCol_(sheet, header);
+  if (col !== -1) return col;
+  const lastCol = Math.max(sheet.getLastColumn(), 1);
+  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  let lastHeaderCol = 0;
+  for (let i = 0; i < headers.length; i++) {
+    if (String(headers[i] || '').trim() !== '') lastHeaderCol = i + 1;
+  }
+  col = Math.max(lastHeaderCol, 1) + 1;
+  if (sheet.getMaxColumns() < col) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), col - sheet.getMaxColumns());
+  }
+  const headerCell = sheet.getRange(1, col);
+  headerCell.setValue(header);
+  if (styleSourceCol && styleSourceCol > 0) {
+    try {
+      sheet.getRange(1, styleSourceCol).copyTo(headerCell, { formatOnly: true });
+    } catch (copyErr) {}
+  }
+  if (width) sheet.setColumnWidth(col, width);
+  return col;
 }
 
 function columnLetter_(col) {
@@ -1077,28 +1174,155 @@ function findHeaderCol_(sheet, header) {
   return -1;
 }
 
-function ensurePreviewColumn_(sheet, urlCol) {
+/**
+ * يضمن وجود أعمدة روابط الصور الثلاثة وأعمدة المعاينة الثلاثة في التبويب،
+ * ويعيد أرقام الأعمدة بالترتيب (روابط 1/2/3 ثم معاينات 1/2/3).
+ */
+function ensureProductImageColumns_(sheet) {
   const cfg = TEMPLATE_CONFIG.IMAGE;
-  let previewCol = findHeaderCol_(sheet, cfg.PREVIEW_HEADER);
-  if (previewCol !== -1) return { previewCol: previewCol, created: false };
+  const baseUrlCol = findHeaderCol_(sheet, cfg.URL_HEADER);
+  if (baseUrlCol === -1) return null;
 
-  const lastCol = Math.max(sheet.getLastColumn(), 1);
-  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
-  let lastHeaderCol = 0;
-  for (let i = 0; i < headers.length; i++) {
-    if (String(headers[i] || '').trim() !== '') lastHeaderCol = i + 1;
+  const urlCols = [];
+  for (let i = 0; i < cfg.URL_HEADERS.length; i++) {
+    let col = findHeaderCol_(sheet, cfg.URL_HEADERS[i]);
+    if (col === -1 && i > 0) {
+      col = ensureImageColumnByHeader_(sheet, cfg.URL_HEADERS[i], baseUrlCol, 220);
+    }
+    if (col === -1) return null;
+    urlCols.push(col);
   }
-  previewCol = Math.max(lastHeaderCol, 1) + 1;
-  if (sheet.getMaxColumns() < previewCol) {
-    sheet.insertColumnsAfter(sheet.getMaxColumns(), previewCol - sheet.getMaxColumns());
+
+  const previewCols = [];
+  for (let p = 0; p < cfg.PREVIEW_HEADERS.length; p++) {
+    let col = findHeaderCol_(sheet, cfg.PREVIEW_HEADERS[p]);
+    if (col === -1) {
+      col = ensureImageColumnByHeader_(
+        sheet,
+        cfg.PREVIEW_HEADERS[p],
+        baseUrlCol,
+        cfg.PREVIEW_COL_WIDTH
+      );
+    }
+    previewCols.push(col);
   }
-  const headerCell = sheet.getRange(1, previewCol);
-  headerCell.setValue(cfg.PREVIEW_HEADER);
+  return { urlCols: urlCols, previewCols: previewCols };
+}
+
+/**
+ * يقرأ كل روابط الصور المحفوظة في صف (من الأعمدة الثلاثة، بما فيها الروابط
+ * الإضافية المفصولة بسطر داخل الخانة الثالثة).
+ */
+function readRowImageUrls_(sheet, row, urlCols) {
+  const urls = [];
+  const seen = {};
+  for (let i = 0; i < (urlCols || []).length; i++) {
+    const cell = sheet.getRange(row, urlCols[i]);
+    const found = extractCellImageUrls_(cell.getValue(), cell.getFormula());
+    for (let j = 0; j < found.length; j++) {
+      if (seen[found[j]]) continue;
+      seen[found[j]] = true;
+      urls.push(found[j]);
+    }
+  }
+  return urls;
+}
+
+/**
+ * يكتب روابط الصور في أعمدة الصور الموزّعة، ويحدّث صيغ المعاينة الثلاث وارتفاع الصف.
+ */
+function writeRowImageUrls_(sheet, row, info, urls) {
+  if (!info || !info.urlCols || !info.urlCols.length) return [];
+  const normalized = normalizeImageUrlList_(urls || []);
+  const cells = splitImageUrlsForCells_(normalized, info.urlCols.length);
+  for (let i = 0; i < info.urlCols.length; i++) {
+    sheet.getRange(row, info.urlCols[i]).setValue(cells[i]);
+  }
+  for (let p = 0; p < info.previewCols.length; p++) {
+    setPreviewFormulaForRow_(sheet, row, info.urlCols[p], info.previewCols[p]);
+  }
   try {
-    sheet.getRange(1, urlCol).copyTo(headerCell, { formatOnly: true });
-  } catch (copyErr) {}
-  sheet.setColumnWidth(previewCol, cfg.PREVIEW_COL_WIDTH);
-  return { previewCol: previewCol, created: true };
+    sheet.setRowHeight(
+      row,
+      normalized.length
+        ? TEMPLATE_CONFIG.IMAGE.ROW_HEIGHT
+        : TEMPLATE_CONFIG.IMAGE.DEFAULT_ROW_HEIGHT
+    );
+  } catch (heightErr) {}
+  return normalized;
+}
+
+/**
+ * يوحّد روابط الصور في نطاق صفوف (بعد التعديل/اللصق): يحوّل روابط Drive،
+ * يوزّع الروابط المتعددة على خانات الصور الثلاث، ويحدّث صيغ المعاينة وارتفاعات الصفوف.
+ */
+function normalizeProductImageRows_(sheet, info, startRow, numRows) {
+  if (!info || !info.urlCols || !info.urlCols.length) return;
+  const count = Math.max(0, numRows);
+  if (!count) return;
+  const cols = info.urlCols;
+  const valuesByCol = [];
+  const formulasByCol = [];
+  for (let i = 0; i < cols.length; i++) {
+    const range = sheet.getRange(startRow, cols[i], count, 1);
+    valuesByCol.push(range.getValues());
+    formulasByCol.push(range.getFormulas());
+  }
+  const outputByCol = [];
+  for (let i = 0; i < cols.length; i++) outputByCol.push([]);
+  const hasImageFlags = [];
+
+  for (let r = 0; r < count; r++) {
+    const rowUrls = [];
+    const seen = {};
+    for (let c = 0; c < cols.length; c++) {
+      const found = extractCellImageUrls_(
+        valuesByCol[c][r][0],
+        formulasByCol[c][r][0]
+      );
+      for (let j = 0; j < found.length; j++) {
+        if (seen[found[j]]) continue;
+        seen[found[j]] = true;
+        rowUrls.push(found[j]);
+      }
+    }
+    if (rowUrls.length > 0) {
+      const cells = splitImageUrlsForCells_(rowUrls, cols.length);
+      for (let c = 0; c < cols.length; c++) {
+        outputByCol[c].push([cells[c]]);
+      }
+    } else {
+      // لا تمسح نصاً يدوياً غير رابط؛ اكتفِ بتصفير المعاينة والارتفاع.
+      for (let c = 0; c < cols.length; c++) {
+        const raw = valuesByCol[c][r][0];
+        outputByCol[c].push([
+          raw === null || raw === undefined ? '' : String(raw),
+        ]);
+      }
+    }
+    hasImageFlags.push(rowUrls.length > 0);
+  }
+
+  for (let c = 0; c < cols.length; c++) {
+    sheet.getRange(startRow, cols[c], count, 1).setValues(outputByCol[c]);
+  }
+
+  for (let p = 0; p < info.previewCols.length; p++) {
+    const previewCol = info.previewCols[p];
+    const urlColLetter = columnLetter_(cols[p]);
+    const formulas = [];
+    for (let r = 0; r < count; r++) {
+      formulas.push([buildProductPreviewFormula_(urlColLetter + (startRow + r))]);
+    }
+    const previewRange = sheet.getRange(startRow, previewCol, count, 1);
+    previewRange.setFormulas(formulas);
+    previewRange
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle');
+    sheet.setColumnWidth(previewCol, TEMPLATE_CONFIG.IMAGE.PREVIEW_COL_WIDTH);
+  }
+
+  applyImageRowHeights_(sheet, startRow, hasImageFlags, true);
 }
 
 /**
@@ -1158,7 +1382,8 @@ function safeImageFileName_(value) {
 }
 
 /**
- * يبني صفحة نافذة اختيار الصورة (داخلية حتى لا تحتاج ملف HTML منفصل في Apps Script).
+ * يبني صفحة نافذة اختيار صورة أو أكثر (حتى 3 صور للمنتج) داخلية حتى لا تحتاج
+ * ملف HTML منفصل في Apps Script.
  */
 function buildProductImageDialogHtml_(info) {
   const json = JSON.stringify(info || {})
@@ -1180,16 +1405,20 @@ function buildProductImageDialogHtml_(info) {
     '  .meta { font-size:13px; color:#475569; line-height:1.8; }',
     '  .meta b { color:#1f2937; }',
     '  .current { margin-top:10px; text-align:center; }',
-    '  .current-label { font-size:11px; color:#64748b; margin-bottom:4px; }',
-    '  .current img { max-height:80px; max-width:100%; border-radius:8px; border:1px solid #cbd5e1; }',
-    '  .drop { border:2px dashed #0f766e; border-radius:12px; background:#f0fdfa; padding:18px 12px; text-align:center; cursor:pointer; transition:background .15s; }',
+    '  .current-label, .selected-label { font-size:11.5px; color:#64748b; margin-bottom:6px; }',
+    '  .thumb-grid { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; }',
+    '  .thumb-grid img { max-height:74px; max-width:110px; border-radius:8px; border:1px solid #cbd5e1; object-fit:cover; }',
+    '  .thumb-item { display:flex; flex-direction:column; align-items:center; width:132px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:6px; }',
+    '  .thumb-item img { max-height:100px; max-width:118px; border-radius:8px; border:1px solid #cbd5e1; object-fit:cover; }',
+    '  .thumb-name { font-size:10.5px; color:#475569; margin-top:4px; word-break:break-all; text-align:center; line-height:1.5; }',
+    '  .thumb-remove { margin-top:4px; border:none; background:#fee2e2; color:#b91c1c; border-radius:6px; padding:3px 8px; font-size:11px; cursor:pointer; font-family:inherit; }',
+    '  .drop { border:2px dashed #0f766e; border-radius:12px; background:#f0fdfa; padding:16px 12px; text-align:center; cursor:pointer; transition:background .15s; }',
     '  .drop.drag { background:#ccfbf1; }',
-    '  .drop-icon { font-size:30px; margin-bottom:6px; }',
+    '  .drop-icon { font-size:28px; margin-bottom:6px; }',
     '  .drop-text { font-size:13px; color:#134e4a; line-height:1.9; }',
-    '  .hint { font-size:11px; color:#64748b; margin-top:6px; }',
-    '  #previewWrap { display:none; text-align:center; margin-top:10px; }',
-    '  #preview { max-width:100%; max-height:170px; border-radius:10px; border:1px solid #cbd5e1; }',
-    '  .file-name { font-size:12px; color:#475569; margin-top:6px; word-break:break-all; }',
+    '  .hint { font-size:11px; color:#64748b; margin-top:6px; line-height:1.7; }',
+    '  .replace-row { display:none; align-items:center; gap:8px; font-size:12.5px; color:#334155; margin-top:10px; cursor:pointer; }',
+    '  #selectedWrap { display:none; margin-top:12px; text-align:center; }',
     '  .btn { width:100%; padding:10px 14px; border:none; border-radius:10px; font-size:14px; font-weight:bold; cursor:pointer; font-family:inherit; }',
     '  .btn-main { background:#0f766e; color:#ffffff; }',
     '  .btn-main:disabled { background:#94a3b8; cursor:not-allowed; }',
@@ -1203,62 +1432,144 @@ function buildProductImageDialogHtml_(info) {
     '</head>',
     '<body>',
     '  <div class="card">',
-    '    <div class="title">🖼️ إدراج صورة المنتج</div>',
+    '    <div class="title">🖼️ إدراج صور المنتج</div>',
     '    <div class="meta">',
     '      التبويب: <b id="mSheet"></b><br>',
     '      الصف: <b id="mRow"></b><br>',
     '      المنتج: <b id="mProduct"></b>',
     '    </div>',
     '    <div id="currentWrap" class="current" style="display:none">',
-    '      <div class="current-label">الصورة الحالية (سيتم استبدالها بالصورة الجديدة)</div>',
-    '      <img id="currentImg" alt="">',
+    '      <div class="current-label" id="currentLabel"></div>',
+    '      <div id="currentGrid" class="thumb-grid"></div>',
     '    </div>',
     '  </div>',
     '  <div class="card">',
     '    <div id="drop" class="drop" tabindex="0">',
     '      <div class="drop-icon">📷</div>',
-    '      <div class="drop-text">اضغط لاختيار صورة من الجهاز<br>أو اسحب الصورة وأفلتها هنا<br>أو الصقها بـ Ctrl + V</div>',
-    '      <div class="hint">JPG / PNG / WebP — تُضغط الصورة تلقائياً قبل رفعها</div>',
+    '      <div class="drop-text">اضغط لاختيار صورة أو أكثر من الجهاز<br>أو اسحب الصور وأفلتها هنا<br>أو الصق صورة بـ Ctrl + V</div>',
+    '      <div class="hint">JPG / PNG / WebP — تُضغط الصور تلقائياً قبل رفعها</div>',
+    '      <div class="hint" id="capacityHint"></div>',
     '    </div>',
-    '    <input id="fileInput" type="file" accept="image/*" style="display:none">',
-    '    <div id="previewWrap">',
-    '      <img id="preview" alt="معاينة">',
-    '      <div id="fileName" class="file-name"></div>',
+    '    <input id="fileInput" type="file" accept="image/*" multiple style="display:none">',
+    '    <label id="replaceWrap" class="replace-row"><input id="replaceExisting" type="checkbox"> استبدال الصور الحالية بالكامل</label>',
+    '    <div id="selectedWrap">',
+    '      <div class="selected-label" id="selectedLabel"></div>',
+    '      <div id="selectedGrid" class="thumb-grid"></div>',
     '    </div>',
-    '    <button id="uploadBtn" class="btn btn-main" style="margin-top:12px" disabled>رفع وحفظ الصورة في الخلية</button>',
+    '    <button id="uploadBtn" class="btn btn-main" style="margin-top:12px" disabled>رفع وحفظ الصور</button>',
     '    <button id="closeBtn" class="btn btn-ghost">إغلاق</button>',
     '    <div id="status" class="status"></div>',
     '  </div>',
     '<script>',
     '(function(){',
     '  var INFO = ' + json + ';',
-    '  var selected = null;',
+    '  var MAX_IMAGES = Math.max(1, parseInt(INFO.maxImages, 10) || 3);',
+    '  var currentUrls = Array.isArray(INFO.currentUrls) ? INFO.currentUrls.slice() : [];',
+    '  if (!currentUrls.length && INFO.currentUrl) currentUrls = [INFO.currentUrl];',
+    '  var selected = [];',
     '  function $(id){ return document.getElementById(id); }',
     '  $("mSheet").textContent = INFO.sheetName || "";',
     '  $("mRow").textContent = INFO.row || "";',
-    '  $("mProduct").textContent = INFO.product || "(بدون اسم — الصف " + (INFO.row || "") + ")";',
-    '  if (INFO.currentUrl) {',
-    '    $("currentWrap").style.display = "block";',
-    '    $("currentImg").src = INFO.currentUrl;',
-    '    $("currentImg").onerror = function(){ $("currentWrap").style.display = "none"; };',
-    '  }',
-    '  function setStatus(msg, type) {',
+    '  $("mProduct").textContent = INFO.product || ("(بدون اسم — الصف " + (INFO.row || "") + ")");',
+    '  var replaceBox = $("replaceExisting");',
+    '  function replacing(){ return currentUrls.length > 0 && replaceBox.checked; }',
+    '  function capacity(){ return replacing() ? MAX_IMAGES : Math.max(0, MAX_IMAGES - currentUrls.length); }',
+    '  function setStatus(msg, type){',
     '    var el = $("status");',
     '    el.textContent = msg || "";',
     '    el.className = "status " + (msg ? (type || "info") : "");',
     '  }',
-    '  function pickFile(file) {',
-    '    if (!file) return;',
-    '    if (!/^image\\//i.test(file.type || "")) {',
-    '      setStatus("الملف المختار ليس صورة. اختر JPG أو PNG أو WebP.", "err");',
+    '  function renderCurrent(){',
+    '    var grid = $("currentGrid");',
+    '    grid.innerHTML = "";',
+    '    if (!currentUrls.length) { $("currentWrap").style.display = "none"; $("replaceWrap").style.display = "none"; return; }',
+    '    $("currentWrap").style.display = "block";',
+    '    $("replaceWrap").style.display = "flex";',
+    '    $("currentLabel").textContent = "الصور الحالية (" + currentUrls.length + ")";',
+    '    currentUrls.forEach(function(url){',
+    '      var img = document.createElement("img");',
+    '      img.src = url;',
+    '      img.alt = "صورة حالية";',
+    '      img.onerror = function(){ if (img.parentNode) img.parentNode.removeChild(img); };',
+    '      grid.appendChild(img);',
+    '    });',
+    '  }',
+    '  function updateCapacityHint(){',
+    '    var el = $("capacityHint");',
+    '    var remaining = capacity();',
+    '    if (currentUrls.length && replaceBox.checked) {',
+    '      el.textContent = "سيتم استبدال " + currentUrls.length + " صورة حالية؛ اختر حتى " + MAX_IMAGES + " صور جديدة.";',
+    '    } else if (remaining <= 0) {',
+    '      el.textContent = "اكتمل الحد الأقصى (" + MAX_IMAGES + " صور). فعّل «استبدال الصور الحالية» لإضافة صور جديدة.";',
+    '    } else if (currentUrls.length) {',
+    '      el.textContent = "المتبقي لهذا المنتج: " + remaining + " صورة من أصل " + MAX_IMAGES + ".";',
+    '    } else {',
+    '      el.textContent = "يمكنك اختيار حتى " + MAX_IMAGES + " صور للمنتج.";',
+    '    }',
+    '  }',
+    '  function updateUploadState(){',
+    '    var btn = $("uploadBtn");',
+    '    var remaining = capacity();',
+    '    if (remaining <= 0) {',
+    '      btn.disabled = true;',
+    '      btn.textContent = "لا توجد مساحة لصور جديدة";',
     '      return;',
     '    }',
-    '    setStatus("جارٍ تجهيز الصورة...", "info");',
+    '    if (!selected.length) {',
+    '      btn.disabled = true;',
+    '      btn.textContent = "رفع وحفظ الصور";',
+    '      return;',
+    '    }',
+    '    btn.disabled = false;',
+    '    btn.textContent = "رفع وحفظ " + selected.length + " صورة";',
+    '  }',
+    '  function renderSelected(){',
+    '    var grid = $("selectedGrid");',
+    '    grid.innerHTML = "";',
+    '    if (!selected.length) {',
+    '      $("selectedWrap").style.display = "none";',
+    '      $("selectedLabel").textContent = "";',
+    '      updateUploadState();',
+    '      return;',
+    '    }',
+    '    $("selectedWrap").style.display = "block";',
+    '    $("selectedLabel").textContent = "الصور المختارة (" + selected.length + " من أصل " + capacity() + ")";',
+    '    selected.forEach(function(item, idx){',
+    '      var wrap = document.createElement("div");',
+    '      wrap.className = "thumb-item";',
+    '      var img = document.createElement("img");',
+    '      img.src = item.dataUrl;',
+    '      img.alt = item.fileName || "صورة";',
+    '      var name = document.createElement("div");',
+    '      name.className = "thumb-name";',
+    '      name.textContent = (idx + 1) + ") " + (item.fileName || "صورة") + " — " + item.sizeKb + " KB";',
+    '      var remove = document.createElement("button");',
+    '      remove.type = "button";',
+    '      remove.className = "thumb-remove";',
+    '      remove.textContent = "إزالة";',
+    '      remove.addEventListener("click", function(){',
+    '        selected.splice(idx, 1);',
+    '        renderSelected();',
+    '        setStatus("", "");',
+    '      });',
+    '      wrap.appendChild(img);',
+    '      wrap.appendChild(name);',
+    '      wrap.appendChild(remove);',
+    '      grid.appendChild(wrap);',
+    '    });',
+    '    updateUploadState();',
+    '  }',
+    '  function processFile(file, done){',
+    '    if (!file) { done("لم يتم اختيار ملف."); return; }',
+    '    if (!/^image\\//i.test(file.type || "")) {',
+    '      done("الملف «" + (file.name || "") + "» ليس صورة. اختر JPG أو PNG أو WebP.");',
+    '      return;',
+    '    }',
     '    var reader = new FileReader();',
-    '    reader.onerror = function(){ setStatus("تعذر قراءة ملف الصورة.", "err"); };',
-    '    reader.onload = function(ev) {',
+    '    reader.onerror = function(){ done("تعذر قراءة الملف «" + (file.name || "") + "»."); };',
+    '    reader.onload = function(ev){',
     '      var img = new Image();',
-    '      img.onload = function() {',
+    '      img.onload = function(){',
     '        try {',
     '          var maxSide = 1000;',
     '          var w = img.naturalWidth || img.width;',
@@ -1273,24 +1584,90 @@ function buildProductImageDialogHtml_(info) {
     '          ctx.fillRect(0, 0, cw, ch);',
     '          ctx.drawImage(img, 0, 0, cw, ch);',
     '          var dataUrl = canvas.toDataURL("image/jpeg", 0.85);',
-    '          selected = { base64: dataUrl.split(",")[1], mimeType: "image/jpeg", fileName: file.name || "صورة.jpg" };',
-    '          $("preview").src = dataUrl;',
-    '          $("previewWrap").style.display = "block";',
-    '          $("fileName").textContent = (file.name || "صورة") + " — " + Math.max(1, Math.round(selected.base64.length * 0.75 / 1024)) + " KB تقريباً";',
-    '          $("uploadBtn").disabled = false;',
-    '          $("uploadBtn").textContent = "رفع وحفظ الصورة في الخلية";',
-    '          setStatus("", "");',
+    '          var base64 = dataUrl.split(",")[1] || "";',
+    '          done(null, {',
+    '            base64: base64,',
+    '            mimeType: "image/jpeg",',
+    '            fileName: file.name || "صورة.jpg",',
+    '            dataUrl: dataUrl,',
+    '            sizeKb: Math.max(1, Math.round(base64.length * 0.75 / 1024))',
+    '          });',
     '        } catch (err) {',
-    '          setStatus("تعذر تجهيز الصورة: " + (err && err.message ? err.message : err), "err");',
+    '          done("تعذر تجهيز الصورة «" + (file.name || "") + "»: " + (err && err.message ? err.message : err));',
     '        }',
     '      };',
-    '      img.onerror = function(){ setStatus("تعذر فتح الصورة. جرّب صورة JPG أو PNG أخرى.", "err"); };',
+    '      img.onerror = function(){ done("تعذر فتح الصورة «" + (file.name || "") + "». جرّب صورة JPG أو PNG أخرى."); };',
     '      img.src = ev.target.result;',
     '    };',
     '    reader.readAsDataURL(file);',
     '  }',
-    '  $("drop").addEventListener("click", function(){ $("fileInput").click(); });',
-    '  $("fileInput").addEventListener("change", function(e){ pickFile(e.target.files && e.target.files[0]); });',
+    '  function pickFiles(fileList){',
+    '    var files = [];',
+    '    for (var i = 0; i < (fileList ? fileList.length : 0); i++) files.push(fileList[i]);',
+    '    if (!files.length) return;',
+    '    var limit = capacity();',
+    '    if (limit <= 0) {',
+    '      setStatus("هذا الصف يحتوي على الحد الأقصى للصور (" + MAX_IMAGES + "). فعّل «استبدال الصور الحالية» لإضافة صور جديدة.", "warn");',
+    '      return;',
+    '    }',
+    '    var skippedMessages = [];',
+    '    var imageFiles = [];',
+    '    files.forEach(function(file){',
+    '      if (file && /^image\\//i.test(file.type || "")) imageFiles.push(file);',
+    '      else skippedMessages.push("الملف «" + ((file && file.name) || "") + "» ليس صورة.");',
+    '    });',
+    '    if (!imageFiles.length) {',
+    '      selected = [];',
+    '      renderSelected();',
+    '      setStatus(skippedMessages.join("\\n") || "اختر صور JPG أو PNG أو WebP.", "err");',
+    '      return;',
+    '    }',
+    '    var accepted = imageFiles.slice(0, limit);',
+    '    var truncated = imageFiles.length > limit;',
+    '    selected = [];',
+    '    renderSelected();',
+    '    setStatus("جارٍ تجهيز " + accepted.length + " صورة...", "info");',
+    '    var index = 0;',
+    '    function next(){',
+    '      if (index >= accepted.length) {',
+    '        if (!selected.length) {',
+    '          setStatus(skippedMessages.join("\\n") || "تعذر تجهيز الصور المختارة.", "err");',
+    '        } else if (truncated || skippedMessages.length) {',
+    '          var msg = skippedMessages.slice();',
+    '          if (truncated) msg.push("تم قبول أول " + limit + " صورة فقط من أصل " + imageFiles.length + " (الحد الأقصى " + MAX_IMAGES + " للمنتج).");',
+    '          setStatus("⚠️ " + msg.join("\\n"), "warn");',
+    '        } else {',
+    '          setStatus("", "");',
+    '        }',
+    '        renderSelected();',
+    '        return;',
+    '      }',
+    '      var file = accepted[index++];',
+    '      processFile(file, function(err, item){',
+    '        if (err) skippedMessages.push(err);',
+    '        else selected.push(item);',
+    '        next();',
+    '      });',
+    '    }',
+    '    next();',
+    '  }',
+    '  $("drop").addEventListener("click", function(){',
+    '    if (capacity() <= 0) {',
+    '      setStatus("اكتمل الحد الأقصى للصور. فعّل «استبدال الصور الحالية» أولاً.", "warn");',
+    '      return;',
+    '    }',
+    '    $("fileInput").click();',
+    '  });',
+    '  $("fileInput").addEventListener("change", function(e){',
+    '    pickFiles(e.target.files);',
+    '    e.target.value = "";',
+    '  });',
+    '  replaceBox.addEventListener("change", function(){',
+    '    selected = [];',
+    '    renderSelected();',
+    '    updateCapacityHint();',
+    '    setStatus("", "");',
+    '  });',
     '  ["dragenter", "dragover"].forEach(function(ev){',
     '    $("drop").addEventListener(ev, function(e){ e.preventDefault(); e.stopPropagation(); $("drop").classList.add("drag"); });',
     '  });',
@@ -1299,40 +1676,48 @@ function buildProductImageDialogHtml_(info) {
     '  });',
     '  $("drop").addEventListener("drop", function(e){',
     '    var dt = e.dataTransfer;',
-    '    if (dt && dt.files && dt.files.length) pickFile(dt.files[0]);',
+    '    if (dt && dt.files && dt.files.length) pickFiles(dt.files);',
     '  });',
     '  document.addEventListener("paste", function(e){',
     '    var items = (e.clipboardData && e.clipboardData.items) || [];',
+    '    var files = [];',
     '    for (var i = 0; i < items.length; i++) {',
     '      if (items[i].type && items[i].type.indexOf("image/") === 0) {',
-    '        pickFile(items[i].getAsFile());',
-    '        e.preventDefault();',
-    '        return;',
+    '        var f = items[i].getAsFile();',
+    '        if (f) files.push(f);',
     '      }',
+    '    }',
+    '    if (files.length) {',
+    '      e.preventDefault();',
+    '      pickFiles(files);',
     '    }',
     '  });',
     '  $("uploadBtn").addEventListener("click", function(){',
-    '    if (!selected) return;',
+    '    if (!selected.length) return;',
     '    var btn = $("uploadBtn");',
     '    btn.disabled = true;',
-    '    btn.textContent = "جارٍ الرفع إلى Google Drive...";',
-    '    setStatus("يتم رفع الصورة وحفظها في الخلية المخصصة...", "info");',
+    '    btn.textContent = "جارٍ رفع " + selected.length + " صورة إلى Google Drive...";',
+    '    setStatus("يتم رفع الصور وحفظها في صف المنتج...", "info");',
+    '    var imagesPayload = selected.map(function(item){',
+    '      return { base64: item.base64, mimeType: item.mimeType, fileName: item.fileName };',
+    '    });',
     '    google.script.run',
     '      .withSuccessHandler(function(res){',
     '        if (res && res.ok) {',
+    '          var doneMsg = "✅ تم حفظ " + (res.added || 0) + " صورة للمنتج (الإجمالي: " + (res.total || 0) + ").";',
     '          if (res.warning) {',
-    '            setStatus("⚠️ " + res.warning, "warn");',
+    '            setStatus("⚠️ " + doneMsg + "\\n" + res.warning, "warn");',
     '            btn.textContent = "تم الحفظ";',
     '            setTimeout(function(){ google.script.host.close(); }, 4500);',
     '          } else {',
-    '            setStatus("✅ تم حفظ الصورة بنجاح داخل خلية «صورة المنتج» للصف " + INFO.row + ".", "ok");',
+    '            setStatus(doneMsg, "ok");',
     '            btn.textContent = "تم الحفظ";',
     '            setTimeout(function(){ google.script.host.close(); }, 1400);',
     '          }',
     '        } else {',
     '          btn.disabled = false;',
     '          btn.textContent = "إعادة المحاولة";',
-    '          setStatus("❌ " + ((res && res.error) || "تعذر حفظ الصورة."), "err");',
+    '          setStatus("❌ " + ((res && res.error) || "تعذر حفظ الصور."), "err");',
     '        }',
     '      })',
     '      .withFailureHandler(function(err){',
@@ -1343,12 +1728,15 @@ function buildProductImageDialogHtml_(info) {
     '      .uploadProductImageFromDialog({',
     '        sheetName: INFO.sheetName,',
     '        row: INFO.row,',
-    '        base64: selected.base64,',
-    '        mimeType: selected.mimeType,',
-    '        fileName: selected.fileName',
+    '        images: imagesPayload,',
+    '        replaceExisting: replacing()',
     '      });',
     '  });',
     '  $("closeBtn").addEventListener("click", function(){ google.script.host.close(); });',
+    '  renderCurrent();',
+    '  renderSelected();',
+    '  updateCapacityHint();',
+    '  updateUploadState();',
     '})();',
     '</script>',
     '</body>',

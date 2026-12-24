@@ -41,6 +41,7 @@ from shared_core import (  # noqa: E402
     format_price,
     format_product_image_caption,
     get_egypt_today,
+    get_item_image_urls,
     is_food_query_intent,
     is_live_bird_intent,
     is_live_fish_category,
@@ -48,7 +49,6 @@ from shared_core import (  # noqa: E402
     is_no_sale_animal_intent,
     matches_keyword,
     normalize_arabic as normalize,
-    normalize_product_image_url,
     parse_expiry_date,
     parse_int,
     parse_inventory_csv,
@@ -857,6 +857,35 @@ _GEMINI_FALLBACK_MODELS = (
 )
 
 
+def render_product_images_grid(
+    image_urls,
+    *,
+    caption_base="",
+    caption_formatter=None,
+    width=190,
+    columns_per_row=3,
+):
+    """عرض مجموعة صور منتج داخل Streamlit في صفوف مرتبة (حتى 3 أعمدة بالصف)."""
+    urls = [str(url or "").strip() for url in (image_urls or []) if str(url or "").strip()]
+    if not urls:
+        return
+    if caption_formatter is not None:
+        captions = [
+            caption_formatter(idx, url)
+            for idx, url in enumerate(urls, start=1)
+        ]
+    else:
+        captions = [caption_base] * len(urls)
+    per_row = max(1, int(columns_per_row or 1))
+    for start in range(0, len(urls), per_row):
+        chunk = urls[start:start + per_row]
+        cols = st.columns(len(chunk))
+        for offset, (col, url) in enumerate(zip(cols, chunk)):
+            with col:
+                caption = captions[start + offset] or None
+                st.image(url, caption=caption, width=width)
+
+
 @st.cache_data(
     ttl=30,
     max_entries=4,
@@ -1189,12 +1218,34 @@ with tab_chat:
 
             st.markdown(msg["content"])
 
-            if msg.get("product_image_url"):
-                st.image(
-                    msg["product_image_url"],
-                    caption=msg.get("product_image_caption") or None,
-                    width=240,
-                )
+            saved_product_images = [
+                url for url in (msg.get("product_images") or []) if url
+            ]
+            if not saved_product_images and msg.get("product_image_url"):
+                saved_product_images = [msg["product_image_url"]]
+            if saved_product_images:
+                saved_product_caption = msg.get("product_image_caption") or ""
+                if len(saved_product_images) == 1:
+                    st.image(
+                        saved_product_images[0],
+                        caption=saved_product_caption or None,
+                        width=240,
+                    )
+                else:
+                    def _saved_image_caption(idx, _url):
+                        if saved_product_caption:
+                            return (
+                                f"{saved_product_caption} "
+                                f"({idx}/{len(saved_product_images)})"
+                            )
+                        return f"({idx}/{len(saved_product_images)})"
+
+                    render_product_images_grid(
+                        saved_product_images,
+                        caption_formatter=_saved_image_caption,
+                        width=190,
+                        columns_per_row=3,
+                    )
 
             if msg.get("sources"):
                 _render_used_sources(msg["sources"])
@@ -1373,10 +1424,14 @@ if prompt:
             )
         if product_image_item is not None:
             st.session_state["last_product_image_item"] = product_image_item
-        product_image_url = (
-            normalize_product_image_url(product_image_item.get("image"))
+        product_image_urls = (
+            get_item_image_urls(product_image_item)
             if product_image_item
-            else ""
+            else []
+        )
+        displayed_product_image_urls = product_image_urls
+        product_image_url = (
+            product_image_urls[0] if product_image_urls else ""
         )
         product_image_caption = (
             format_product_image_caption(product_image_item)
@@ -1385,12 +1440,23 @@ if prompt:
         )
 
         def _render_assistant_product_image():
-            if product_image_url:
-                st.image(
-                    product_image_url,
-                    caption=product_image_caption,
-                    width=260,
+            if not product_image_urls:
+                return
+            total_images = len(product_image_urls)
+            if total_images == 1:
+                caption = format_product_image_caption(
+                    product_image_item, index=1, total=1
                 )
+                st.image(product_image_urls[0], caption=caption, width=260)
+                return
+            render_product_images_grid(
+                product_image_urls,
+                caption_formatter=lambda idx, _url: format_product_image_caption(
+                    product_image_item, index=idx, total=total_images
+                ),
+                width=190,
+                columns_per_row=3,
+            )
 
         # === توليد رد المساعد ===
         with st.chat_message("assistant"):
@@ -1406,6 +1472,7 @@ if prompt:
                     "content": full_text,
                     "sources": assistant_sources,
                     "product_image_url": product_image_url,
+                    "product_images": displayed_product_image_urls,
                     "product_image_caption": product_image_caption,
                 })
 
@@ -1647,6 +1714,7 @@ if prompt:
                     "content": full_text,
                     "sources": assistant_sources,
                     "product_image_url": product_image_url if success else "",
+                    "product_images": displayed_product_image_urls if success else [],
                     "product_image_caption": product_image_caption if success else "",
                 })
 
@@ -1689,11 +1757,13 @@ with tab_shop:
 
     def render_product_card(it, key_prefix="main", show_orders_badge=False):
         with st.container(border=True):
-            card_image_url = normalize_product_image_url(it.get("image"))
-            if card_image_url:
+            card_image_urls = get_item_image_urls(it)
+            if card_image_urls:
                 c_img, c_info, c_action = st.columns([1, 3, 1])
                 with c_img:
-                    st.image(card_image_url, width=84)
+                    st.image(card_image_urls[0], width=84)
+                    if len(card_image_urls) > 1:
+                        st.caption(f"🖼️ {len(card_image_urls)} صور")
             else:
                 c_info, c_action = st.columns([3, 1])
             with c_info:
@@ -1733,6 +1803,12 @@ with tab_shop:
                             st.session_state.cart[it["id"]] = new_qty
                         elif it["id"] in st.session_state.cart:
                             del st.session_state.cart[it["id"]]
+            if len(card_image_urls) > 1:
+                render_product_images_grid(
+                    card_image_urls[1:],
+                    width=120,
+                    columns_per_row=4,
+                )
 
     # تحويل قائمة المنتجات المحدّثة إلى نص وتخزينه للدردشة وبناء الـ System Prompt
     if inventory_items:

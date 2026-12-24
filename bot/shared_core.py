@@ -1880,6 +1880,21 @@ def parse_inventory_csv(csv_text, today=None, skip_invalid_expiry=False):
             and not is_unavailable
         )
 
+        url_header_urls = []
+        preview_header_urls = []
+        for key, value in clean.items():
+            if not value:
+                continue
+            if _INVENTORY_URL_HEADER_RE.match(key):
+                url_header_urls.extend(extract_product_image_urls(value))
+            elif _INVENTORY_PREVIEW_HEADER_RE.match(key):
+                preview_header_urls.extend(extract_product_image_urls(value))
+        image_urls = []
+        source_urls = url_header_urls or preview_header_urls
+        for url in source_urls:
+            if url not in image_urls:
+                image_urls.append(url)
+
         items.append(
             {
                 "id": f"item_{idx}",
@@ -1892,13 +1907,8 @@ def parse_inventory_csv(csv_text, today=None, skip_invalid_expiry=False):
                 "notes": clean.get(_norm_header_key("ملاحظات"), ""),
                 "expiry": exp_date.strftime("%Y-%m-%d") if exp_date else "",
                 "orders": parse_int(clean.get(_norm_header_key("عدد الطلبات"), "0")),
-                "image": (
-                    clean.get(_norm_header_key("رابط الصورة"), "")
-                    or clean.get(_norm_header_key("رابط الصوره"), "")
-                    or clean.get(_norm_header_key("رابط صورة"), "")
-                    or clean.get(_norm_header_key("صورة المنتج"), "")
-                    or clean.get(_norm_header_key("صوره المنتج"), "")
-                ),
+                "image": image_urls[0] if image_urls else "",
+                "images": image_urls,
                 "specs": clean.get(_norm_header_key("مواصفات الغلاف"), ""),
                 "aliases": clean.get(_norm_header_key("أسماء بديلة"), ""),
             }
@@ -1937,6 +1947,76 @@ def normalize_product_image_url(url):
         if drive_id:
             return f"https://lh3.googleusercontent.com/d/{drive_id.group(1)}"
     return value
+
+
+# ==========================================
+# صور المنتجات المتعددة
+# ==========================================
+
+MAX_PRODUCT_IMAGE_COLUMNS = 3
+MAX_PRODUCT_IMAGES_PER_SEND = 3
+PRODUCT_IMAGE_SEND_BUDGET_SECONDS = 25.0
+
+_PRODUCT_IMAGE_FORMULA_URL_RE = re.compile(
+    r"(?:IMAGE|HYPERLINK)\s*\(\s*[\"']([^\"']+)[\"'][^)]*\)",
+    re.IGNORECASE,
+)
+_PRODUCT_IMAGE_SEPARATOR_RE = re.compile(r"[\s,،;؛|]+")
+
+
+def extract_product_image_urls(value):
+    """استخراج روابط الصور الصالحة من قيمة خلية قد تحتوي رابطاً أو عدة روابط/صيغ."""
+    if isinstance(value, (list, tuple, set)):
+        urls = []
+        for entry in value:
+            for url in extract_product_image_urls(entry):
+                if url not in urls:
+                    urls.append(url)
+        return urls
+    text = str(value or "").strip()
+    if not text:
+        return []
+
+    urls = []
+
+    def add(raw_url):
+        normalized = normalize_product_image_url(raw_url)
+        if normalized and normalized not in urls:
+            urls.append(normalized)
+
+    position = 0
+    for match in _PRODUCT_IMAGE_FORMULA_URL_RE.finditer(text):
+        for token in _PRODUCT_IMAGE_SEPARATOR_RE.split(text[position:match.start()]):
+            if token:
+                add(token)
+        add(match.group(1))
+        position = match.end()
+    for token in _PRODUCT_IMAGE_SEPARATOR_RE.split(text[position:]):
+        if token:
+            add(token)
+    return urls
+
+
+def get_item_image_urls(item):
+    """إرجاع روابط صور المنتج (قائمة) سواء جاءت من حقل images أو image."""
+    if not isinstance(item, dict):
+        return []
+    urls = []
+    raw_images = item.get("images")
+    if isinstance(raw_images, (list, tuple)):
+        for entry in raw_images:
+            for url in extract_product_image_urls(entry):
+                if url not in urls:
+                    urls.append(url)
+    if not urls:
+        for url in extract_product_image_urls(item.get("image")):
+            if url not in urls:
+                urls.append(url)
+    return urls
+
+
+_INVENTORY_URL_HEADER_RE = re.compile(r"^رابط\s+(?:ال)?صور[ةه]?(?:\s*\d+)?$")
+_INVENTORY_PREVIEW_HEADER_RE = re.compile(r"^صور[ةه]?\s+المنتج(?:\s*\d+)?$")
 
 
 # كلمات لا تحدد المنتج بمفردها في مطابقة صور المنتجات (أسئلة، طلبات صورة، كلمات عامة).
@@ -2025,7 +2105,7 @@ def find_matching_inventory_items(query, items, limit=1, only_available=True):
             continue
         if only_available and not item.get("available"):
             continue
-        if not normalize_product_image_url(item.get("image")):
+        if not get_item_image_urls(item):
             continue
 
         product_norm = normalize_arabic(product)
@@ -2164,6 +2244,49 @@ def is_product_image_request(text):
     return len(tokens) <= 5
 
 
+_PRODUCT_MORE_IMAGE_CUES = tuple(
+    dict.fromkeys(
+        normalize_arabic(cue)
+        for cue in (
+            "صور تانية", "صور تانيه", "صور تاني", "صور تانين", "صور تانيين",
+            "صور ثانية", "صور اكتر", "صور أكتر", "صور كتير", "صور إضافية",
+            "صور اضافية", "صور أخرى", "صور اخري", "صور جديدة", "صور جديده",
+            "باقي الصور", "باقى الصور", "بقية الصور", "بقيه الصور",
+            "كل الصور", "جميع الصور", "المزيد من الصور",
+            "وريني الباقي", "وريني باقي", "ابعت الباقي", "ابعتلي الباقي",
+            "ارسل الباقي", "هات الباقي", "عايز الباقي", "عايزه الباقي",
+            "وريني صور تانية", "وريني صور تانيه",
+            "more photos", "more pictures", "more images", "other photos",
+            "other pictures", "all photos", "all images", "another photo",
+        )
+    )
+)
+
+_PRODUCT_MORE_IMAGE_WORDS = frozenset(
+    normalize_arabic(word)
+    for word in (
+        "تاني", "تانيه", "تانيين", "تانى", "اكتر", "أكتر", "اضافي",
+        "اضافيه", "إضافي", "إضافية", "باقي", "باقى", "بقيه", "بقية",
+        "كل", "جميع", "غيرها", "غيرهم", "جديده", "جديد", "more", "other",
+        "another", "extra", "all", "next",
+    )
+)
+
+
+def is_more_product_images_request(text):
+    """هل يطلب العميل صوراً إضافية أو باقي صور المنتج (مثل: «صور تانية» / «باقي الصور»)؟"""
+    norm = normalize_arabic(text or "")
+    if not norm:
+        return False
+    if any(cue in norm for cue in _PRODUCT_IMAGE_DIAGNOSIS_CUES):
+        return False
+    if any(cue in norm for cue in _PRODUCT_MORE_IMAGE_CUES):
+        return True
+    if not _has_product_image_word(norm):
+        return False
+    return any(token in _PRODUCT_MORE_IMAGE_WORDS for token in norm.split())
+
+
 def _history_texts(history, roles, max_messages=24):
     """استخراج نصوص الرسائل الحديثة من سجل المحادثة (الأحدث أولاً)."""
     if not history:
@@ -2211,7 +2334,10 @@ def resolve_product_image_item(
     if matches:
         return matches[0]
 
-    wants_image = is_product_image_request(prompt)
+    wants_image = (
+        is_product_image_request(prompt)
+        or is_more_product_images_request(prompt)
+    )
     if not (wants_image or allow_reply_fallback):
         return None
 
@@ -2254,21 +2380,111 @@ def resolve_product_image_item(
             fallback_item = current_match
             if (
                 (not only_available or fallback_item.get("available"))
-                and normalize_product_image_url(fallback_item.get("image"))
+                and get_item_image_urls(fallback_item)
             ):
                 return fallback_item
     return None
 
 
-def format_product_image_caption(item):
-    """تسمية مختصرة تُرفق مع صورة المنتج في واتساب."""
+def plan_product_image_send(
+    prompt,
+    items,
+    *,
+    history=None,
+    assistant_reply="",
+    fallback_item=None,
+    first_batch_size=MAX_PRODUCT_IMAGES_PER_SEND,
+    only_available=True,
+):
+    """تحديد المنتج والصور التي ستُرسل الآن في هذه الرسالة.
+
+    - عند السؤال عن المنتج أو طلب «عايز الصورة»: أول 3 صور كحد أقصى.
+    - عند طلب «صور تانية / باقي الصور»: الصور من رقم 4 فصاعداً (حتى 3 صور).
+    - عند عدم وجود صور إضافية لطلب «صور تانية»: ترجع images فارغة مع more_requested=True.
+    """
+    item = resolve_product_image_item(
+        prompt,
+        items,
+        history=history,
+        assistant_reply=assistant_reply,
+        fallback_item=fallback_item,
+        only_available=only_available,
+    )
+    if not item:
+        return None
+    urls = get_item_image_urls(item)
+    if not urls:
+        return None
+
+    try:
+        batch_size = max(1, int(first_batch_size or MAX_PRODUCT_IMAGES_PER_SEND))
+    except (TypeError, ValueError):
+        batch_size = MAX_PRODUCT_IMAGES_PER_SEND
+
+    more_requested = is_more_product_images_request(prompt)
+    if more_requested:
+        remaining = urls[batch_size:]
+        return {
+            "item": item,
+            "images": remaining[:batch_size],
+            "start_index": batch_size + 1,
+            "total_images": len(urls),
+            "more_requested": True,
+            "all_images": urls,
+        }
+    return {
+        "item": item,
+        "images": urls[:batch_size],
+        "start_index": 1,
+        "total_images": len(urls),
+        "more_requested": False,
+        "all_images": urls,
+    }
+
+
+def build_product_image_messages(plan):
+    """قائمة (رابط الصورة، التعليق) للإرسال من خطة plan_product_image_send."""
+    if not isinstance(plan, dict):
+        return []
+    item = plan.get("item") or {}
+    urls = list(plan.get("images") or [])
+    if not urls:
+        return []
+    try:
+        total = int(plan.get("total_images") or len(urls))
+    except (TypeError, ValueError):
+        total = len(urls)
+    try:
+        start = max(1, int(plan.get("start_index") or 1))
+    except (TypeError, ValueError):
+        start = 1
+    messages = []
+    for offset, url in enumerate(urls):
+        caption = format_product_image_caption(
+            item, index=start + offset, total=total
+        )
+        messages.append((url, caption))
+    return messages
+
+
+def format_product_image_caption(item, index=None, total=None):
+    """تسمية مختصرة تُرفق مع صورة المنتج في واتساب مع ترقيم (1/3) عند تعدد الصور."""
     product = str((item or {}).get("product") or "").strip()
     price_text = format_item_price(item)
     status = str(
         (item or {}).get("status")
         or ("متوفر" if (item or {}).get("available") else "غير متوفر")
     ).strip()
-    return f"{product} — {price_text} | {status}"
+    caption = f"{product} — {price_text} | {status}"
+    if index is not None and total:
+        try:
+            index_int = max(1, int(index))
+            total_int = max(index_int, int(total))
+        except (TypeError, ValueError):
+            return caption
+        if total_int > 1:
+            caption += f" ({index_int}/{total_int})"
+    return caption
 
 
 def _image_mime_from_bytes(data):
@@ -2553,11 +2769,13 @@ def format_inventory_text(items, max_chars=60000):
         note_str = f" ({notes})" if notes else ""
         spec_str = f" [مواصفات: {specs[:80]}]" if specs else ""
         alias_str = f" [أسماء بديلة: {aliases[:120]}]" if aliases else ""
-        image_str = (
-            " [صورة متاحة]"
-            if it.get("available") and normalize_product_image_url(it.get("image"))
-            else ""
-        )
+        image_urls = get_item_image_urls(it) if it.get("available") else []
+        if len(image_urls) > 1:
+            image_str = f" [صور متاحة: {len(image_urls)}]"
+        elif image_urls:
+            image_str = " [صورة متاحة]"
+        else:
+            image_str = ""
 
         lines.append(
             f"- [{category}] {product} | السعر: {price} ج | الحالة: {status}"
@@ -2668,8 +2886,12 @@ def _inventory_prompt_line(item, *, compact=False):
         base += f" | ملاحظات: {notes[:110]}"
     if aliases:
         base += f" | أسماء بديلة: {aliases[:100]}"
-    if item.get("available") and normalize_product_image_url(item.get("image")):
-        base += " | صورة متاحة"
+    if item.get("available"):
+        image_count = len(get_item_image_urls(item))
+        if image_count > 1:
+            base += f" | صور متاحة: {image_count}"
+        elif image_count == 1:
+            base += " | صورة متاحة"
     return base
 
 

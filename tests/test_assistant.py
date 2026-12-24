@@ -818,6 +818,181 @@ class ProductImageTests(unittest.TestCase):
         self.assertEqual(len(parsed), 1)
         self.assertEqual(parsed[0]["image"], self.IMAGE_URL)
 
+    def test_extract_product_image_urls_formats_and_multi_column_csv(self):
+        id2 = "2" + self.IMAGE_ID[1:]
+        id3 = "3" + self.IMAGE_ID[1:]
+        id4 = "4" + self.IMAGE_ID[1:]
+        url2 = f"https://lh3.googleusercontent.com/d/{id2}"
+        url3 = f"https://lh3.googleusercontent.com/d/{id3}"
+        url4 = f"https://lh3.googleusercontent.com/d/{id4}"
+
+        self.assertEqual(
+            sc.extract_product_image_urls(
+                f'=IMAGE("{url2}", 4)\n'
+                f"{self.IMAGE_URL}, {self.IMAGE_URL}؛ "
+                f"https://drive.google.com/file/d/{id3}/view?usp=sharing"
+            ),
+            [url2, self.IMAGE_URL, url3],
+        )
+
+        csv_text = (
+            "المنتج,القسم,السعر,التوفر,رابط الصورة,رابط الصورة 2,رابط الصورة 3,"
+            "صورة المنتج,صورة المنتج 2,صورة المنتج 3\n"
+            "بادجي أزرق,طيور زينة حية,150,متوفر,"
+            f"{self.IMAGE_URL},"
+            f'"=IMAGE(""{url2}"")",'
+            f'"{url3}\n{url4}",,,\n'
+        )
+        parsed = sc.parse_inventory_csv(csv_text)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["image"], self.IMAGE_URL)
+        self.assertEqual(
+            parsed[0]["images"],
+            [self.IMAGE_URL, url2, url3, url4],
+        )
+
+        # أعمدة المعاينة احتياطية فقط عند خلو أعمدة الروابط.
+        csv_preview_only = (
+            "المنتج,القسم,السعر,التوفر,رابط الصورة,صورة المنتج,"
+            "صورة المنتج 2,صورة المنتج 3\n"
+            "بادجي أزرق,طيور زينة حية,150,متوفر,,"
+            f'{url3},"=IMAGE(""{url4}"")",\n'
+        )
+        parsed = sc.parse_inventory_csv(csv_preview_only)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["image"], url3)
+        self.assertEqual(parsed[0]["images"], [url3, url4])
+
+        csv_precedence = (
+            "المنتج,القسم,السعر,التوفر,رابط الصورة,رابط الصورة 2,رابط الصورة 3,"
+            "صورة المنتج,صورة المنتج 2,صورة المنتج 3\n"
+            "بادجي أزرق,طيور زينة حية,150,متوفر,"
+            f"{self.IMAGE_URL},,,{url3},,\n"
+        )
+        parsed = sc.parse_inventory_csv(csv_precedence)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["images"], [self.IMAGE_URL])
+
+        csv_alt_headers = (
+            "المنتج,القسم,السعر,التوفر,رابط الصوره,رابط الصوره 2\n"
+            "بادجي أزرق,طيور زينة حية,150,متوفر,"
+            f"{self.IMAGE_URL},{url2}\n"
+        )
+        parsed = sc.parse_inventory_csv(csv_alt_headers)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["images"], [self.IMAGE_URL, url2])
+
+    def test_more_image_detection_and_batch_planning(self):
+        item, urls = self._multi_image_item(4)
+        items = [item]
+        for query in (
+            "صور تانية",
+            "وريني صور تانية",
+            "باقي الصور",
+            "فيه صور تانية؟",
+            "صور أكتر",
+            "more photos",
+        ):
+            with self.subTest(query=query):
+                self.assertTrue(sc.is_more_product_images_request(query))
+        for query in (
+            "افحص صورة البادجي فيها ايه؟",
+            "عندك بادجي أزرق؟",
+            "عايز الصورة",
+        ):
+            with self.subTest(query=query):
+                self.assertFalse(sc.is_more_product_images_request(query))
+
+        plan = sc.plan_product_image_send("عندك بادجي أزرق؟", items)
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["images"], urls[:3])
+        self.assertEqual(plan["start_index"], 1)
+        self.assertEqual(plan["total_images"], 4)
+        self.assertFalse(plan["more_requested"])
+        messages = sc.build_product_image_messages(plan)
+        self.assertEqual([url for url, _ in messages], urls[:3])
+        for idx, (_, caption) in enumerate(messages, start=1):
+            self.assertIn("بادجي أزرق", caption)
+            self.assertTrue(caption.endswith(f"({idx}/4)"), caption)
+
+        history = [{"role": "user", "content": "عندك بادجي أزرق؟"}]
+        more_plan = sc.plan_product_image_send(
+            "وريني باقي الصور", items, history=history
+        )
+        self.assertIsNotNone(more_plan)
+        self.assertTrue(more_plan["more_requested"])
+        self.assertEqual(more_plan["images"], [urls[3]])
+        self.assertEqual(more_plan["start_index"], 4)
+        more_messages = sc.build_product_image_messages(more_plan)
+        self.assertEqual([url for url, _ in more_messages], [urls[3]])
+        self.assertTrue(more_messages[0][1].endswith("(4/4)"))
+
+        fallback_plan = sc.plan_product_image_send(
+            "فيه صور تانية؟", items, fallback_item=item
+        )
+        self.assertIsNotNone(fallback_plan)
+        self.assertEqual(fallback_plan["images"], [urls[3]])
+
+        three_item, _ = self._multi_image_item(3)
+        no_more = sc.plan_product_image_send(
+            "صور تانية", [three_item], fallback_item=three_item
+        )
+        self.assertIsNotNone(no_more)
+        self.assertTrue(no_more["more_requested"])
+        self.assertEqual(no_more["images"], [])
+        self.assertEqual(no_more["total_images"], 3)
+        self.assertEqual(sc.build_product_image_messages(no_more), [])
+
+        # أسئلة التشخيص والمنتجات غير المتوفرة لا ترسل صور منتجات.
+        self.assertIsNone(
+            sc.plan_product_image_send(
+                "افحص صورة البادجي أزرق فيها ايه؟", items
+            )
+        )
+        unavailable, _ = self._multi_image_item(4)
+        unavailable["available"] = False
+        unavailable["status"] = "غير متوفر"
+        self.assertIsNone(
+            sc.plan_product_image_send(
+                "عايز الصورة", [unavailable], fallback_item=unavailable
+            )
+        )
+
+    def test_format_product_image_caption_numbering(self):
+        item, _ = self._multi_image_item(1)
+        expected_base = (
+            f"بادجي أزرق — {sc.format_item_price(item)} | متوفر"
+        )
+        self.assertEqual(sc.format_product_image_caption(item), expected_base)
+        self.assertEqual(
+            sc.format_product_image_caption(item, index=1, total=1),
+            expected_base,
+        )
+        self.assertEqual(
+            sc.format_product_image_caption(item, index=None, total=3),
+            expected_base,
+        )
+        self.assertEqual(
+            sc.format_product_image_caption(item, index=1, total=3),
+            expected_base + " (1/3)",
+        )
+        self.assertEqual(
+            sc.format_product_image_caption(item, index=4, total=4),
+            expected_base + " (4/4)",
+        )
+
+    def _multi_image_item(self, count=4):
+        item = make_item(
+            "بادجي أزرق", "طيور زينة حية", 150, aliases="بودجي، بادجى"
+        )
+        urls = [
+            f"https://example.com/bird-{i}.jpg"
+            for i in range(1, count + 1)
+        ]
+        item["image"] = urls[0] if urls else ""
+        item["images"] = urls
+        return item, urls
+
     def test_find_matching_inventory_items_arabic_variants(self):
         items = self._image_items()
         for query in (
@@ -897,6 +1072,30 @@ class ProductImageTests(unittest.TestCase):
         self.assertIn("صورة متاحة", line)
         self.assertNotIn("صورة متاحة", sc._inventory_prompt_line(items[1]))
         self.assertNotIn("صورة متاحة", sc._inventory_prompt_line(items[2]))
+
+    def test_inventory_text_marks_multiple_images(self):
+        multi, multi_urls = self._multi_image_item(3)
+        single, _ = self._multi_image_item(1)
+        single["product"] = "دراي قطط"
+        unavailable, _ = self._multi_image_item(4)
+        unavailable["product"] = "كوكتيل رمادي"
+        unavailable["available"] = False
+        unavailable["status"] = "غير متوفر"
+        items = [multi, single, unavailable]
+
+        text = sc.format_inventory_text(items)
+        self.assertIn(f"[صور متاحة: {len(multi_urls)}]", text)
+        self.assertIn("[صورة متاحة]", text)
+        self.assertEqual(text.count("[صور متاحة:"), 1)
+        self.assertEqual(text.count("[صورة متاحة]"), 1)
+
+        multi_line = sc._inventory_prompt_line(multi)
+        self.assertIn("| صور متاحة: 3", multi_line)
+        self.assertNotIn("| صورة متاحة", multi_line)
+        self.assertIn(
+            "| صورة متاحة", sc._inventory_prompt_line(single)
+        )
+        self.assertNotIn("صور", sc._inventory_prompt_line(unavailable))
 
     def test_send_whatsapp_image_cloud_prefers_media_upload(self):
         jpeg = b"\xff\xd8\xff\xe0" + b"fake-image-data" * 8
@@ -979,24 +1178,134 @@ class ProductImageTests(unittest.TestCase):
         app_src = (ROOT / "app.py").read_text(encoding="utf-8")
         for needle in (
             "resolve_product_image_item",
-            "normalize_product_image_url",
+            "get_item_image_urls",
             "format_product_image_caption",
             "product_image_url",
+            "product_images",
             "_render_assistant_product_image",
-            "card_image_url",
+            "render_product_images_grid",
+            "card_image_urls",
+            "columns_per_row=3",
+            "🖼️ {len(card_image_urls)} صور",
         ):
             self.assertIn(needle, app_src)
+
+    def test_streamlit_app_displays_multiple_product_images(self):
+        from streamlit.testing.v1 import AppTest
+
+        item_urls = [
+            f"https://example.com/bird-{i}.jpg" for i in range(1, 5)
+        ]
+        csv_text = (
+            "المنتج,القسم,السعر,التوفر,رابط الصورة,رابط الصورة 2,رابط الصورة 3,"
+            "صورة المنتج,صورة المنتج 2,صورة المنتج 3\n"
+            "بادجي أزرق,طيور زينة حية,150,متوفر,"
+            f"{item_urls[0]},{item_urls[1]},"
+            f'"{item_urls[2]}\n{item_urls[3]}",,,\n'
+        )
+
+        class _Resp:
+            def __init__(self, body):
+                self.body = body.encode("utf-8")
+
+            def read(self, *args):
+                return self.body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        env = {
+            "GROQ_API_KEY": "",
+            "GEMINI_API_KEY": "",
+            "SHEET_CSV_URL": (
+                "https://example.test/sheet-multi-images-4.csv"
+            ),
+            "ORDER_WEBHOOK_URL": "",
+            "UPSTASH_REDIS_REST_URL": "",
+            "UPSTASH_REDIS_REST_TOKEN": "",
+        }
+        with mock.patch.dict(os.environ, env), mock.patch(
+            "urllib.request.urlopen", return_value=_Resp(csv_text)
+        ):
+            at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+            at.run()
+            self.assertFalse([str(e.value) for e in at.exception])
+            self.assertEqual(len(at.session_state.inventory_items), 1)
+            self.assertIn("🖼️ 4 صور", [c.value for c in at.caption])
+            card_images = [
+                url
+                for img in at.get("image")
+                for url in (img.value or [])
+            ]
+            # الصورة الأولى تظهر كمصغّرة بالكارت، وباقي الصور (2..4) في الشبكة أسفلها دون تكرار.
+            self.assertEqual(card_images, item_urls)
+
+            at.chat_input[0].set_value("عندك بادجي أزرق؟").run()
+            self.assertFalse([str(e.value) for e in at.exception])
+
+            assistant = at.session_state.messages[-1]
+            self.assertEqual(assistant["role"], "assistant")
+            self.assertEqual(assistant["product_images"], item_urls)
+            self.assertEqual(assistant["product_image_url"], item_urls[0])
+            self.assertIn("بادجي أزرق", assistant["product_image_caption"])
+            captions = [
+                cap
+                for img in at.get("image")
+                for cap in (img.captions or [])
+            ]
+            for idx in range(1, 5):
+                self.assertTrue(
+                    any(
+                        caption.endswith(f"({idx}/4)")
+                        for caption in captions
+                    ),
+                    captions,
+                )
+
+    def test_inventory_sheet_script_supports_three_images(self):
+        src = (
+            ROOT / "templates" / "build_inventory_sheet.gs"
+        ).read_text(encoding="utf-8")
+        for needle in (
+            "MAX_IMAGES: 3",
+            "URL_HEADERS: ['رابط الصورة', 'رابط الصورة 2', 'رابط الصورة 3']",
+            "PREVIEW_HEADERS: ['صورة المنتج', 'صورة المنتج 2', 'صورة المنتج 3']",
+            "function uploadProductImageFromDialog(payload)",
+            "function normalizeProductImageRows_",
+            "function buildProductImageDialogHtml_",
+            "multiple",
+            "استبدال الصور الحالية",
+            "تم قبول أول",
+        ):
+            self.assertIn(needle, src, needle)
+
+    def test_policy_mentions_multi_image_flow(self):
+        src = (
+            ROOT / "bot" / "assistant_policy.py"
+        ).read_text(encoding="utf-8")
+        for needle in (
+            "حتى 3 صور",
+            "صور تانية",
+            "رابط الصورة 2",
+            "لا توجد صور إضافية متاحة",
+        ):
+            self.assertIn(needle, src, needle)
 
     def test_whatsapp_entrypoints_send_images_with_history(self):
         for rel in ("whatsapp_bot.py", "bot/api/index.py"):
             src = (ROOT / rel).read_text(encoding="utf-8")
             for needle in (
-                "resolve_product_image_item",
+                "plan_product_image_send",
+                "PRODUCT_IMAGE_SEND_BUDGET_SECONDS",
                 "send_whatsapp_image_cloud",
                 "send_product_image_for_query(",
                 "history=history",
                 "assistant_reply=reply",
                 "format_product_image_caption",
+                "WA_PRODUCT_IMAGE_SKIPPED",
             ):
                 self.assertIn(needle, src, f"{rel}: {needle}")
             self.assertNotIn("if not img_bytes:\n        send_product_image_for_query", src, rel)
@@ -1247,6 +1556,235 @@ def _load_entrypoint(module_name, rel_path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+class WhatsAppEntrypointImageTests(unittest.TestCase):
+    SENDER = "201000000000"
+
+    def _items(self, count=4):
+        item = make_item(
+            "بادجي أزرق", "طيور زينة حية", 150, aliases="بودجي"
+        )
+        urls = [
+            f"https://example.com/bird-{i}.jpg"
+            for i in range(1, count + 1)
+        ]
+        item["image"] = urls[0] if urls else ""
+        item["images"] = urls
+        return [item], urls
+
+    def _enter_stock_patches(self, stack, mod, current_items):
+        stack.enter_context(
+            mock.patch.object(
+                mod, "refresh_inventory_cache", lambda *a, **k: None
+            )
+        )
+        stack.enter_context(
+            mock.patch.object(
+                mod,
+                "get_inventory_snapshot",
+                lambda *a, **k: (current_items, "نص المخزون"),
+                create=True,
+            )
+        )
+        stack.enter_context(
+            mock.patch.dict(
+                mod.INVENTORY_CACHE, {"items": current_items}
+            )
+        )
+        stack.enter_context(
+            mock.patch.dict(
+                mod.LAST_PRODUCT_IMAGE_BY_SENDER, {}, clear=True
+            )
+        )
+        stack.enter_context(
+            mock.patch.object(mod, "WHATSAPP_TOKEN", "token")
+        )
+        stack.enter_context(
+            mock.patch.object(mod, "PHONE_NUMBER_ID", "999")
+        )
+
+    def test_entrypoints_send_multi_image_batches_and_more_reply(self):
+        for rel, mod_name in (
+            ("bot/api/index.py", "test_vercel_multi_images_flow"),
+            ("whatsapp_bot.py", "test_render_multi_images_flow"),
+        ):
+            with self.subTest(entrypoint=rel):
+                mod = _load_entrypoint(mod_name, rel)
+                current_items, urls = self._items(4)
+                sent_images = []
+                sent_texts = []
+
+                def fake_image(to, image_url, caption=""):
+                    sent_images.append((to, image_url, caption))
+                    return True
+
+                def fake_text(to, text):
+                    sent_texts.append((to, text))
+                    return True
+
+                with contextlib.ExitStack() as stack:
+                    self._enter_stock_patches(stack, mod, current_items)
+                    stack.enter_context(
+                        mock.patch.object(
+                            mod,
+                            "send_whatsapp_image",
+                            side_effect=fake_image,
+                        )
+                    )
+                    stack.enter_context(
+                        mock.patch.object(
+                            mod,
+                            "send_whatsapp_text",
+                            side_effect=fake_text,
+                        )
+                    )
+
+                    mod.send_product_image_for_query(
+                        self.SENDER, "عندك بادجي أزرق؟"
+                    )
+                    self.assertEqual(
+                        [url for _, url, _ in sent_images], urls[:3]
+                    )
+                    self.assertEqual(sent_texts, [])
+                    for idx, (_, _, caption) in enumerate(
+                        sent_images, start=1
+                    ):
+                        self.assertTrue(
+                            caption.endswith(f"({idx}/4)"), caption
+                        )
+
+                    sent_images.clear()
+                    mod.send_product_image_for_query(
+                        self.SENDER, "وريني صور تانية"
+                    )
+                    self.assertEqual(
+                        [url for _, url, _ in sent_images], [urls[3]]
+                    )
+                    self.assertTrue(
+                        sent_images[0][2].endswith("(4/4)")
+                    )
+                    self.assertEqual(sent_texts, [])
+
+                    sent_images.clear()
+                    mod.LAST_PRODUCT_IMAGE_BY_SENDER.clear()
+                    mod.send_product_image_for_query(
+                        self.SENDER,
+                        "عايز الصورة",
+                        history=[
+                            {
+                                "role": "user",
+                                "content": "عندك بادجي أزرق؟",
+                            }
+                        ],
+                    )
+                    self.assertEqual(
+                        [url for _, url, _ in sent_images], urls[:3]
+                    )
+
+                    # ثلاث صور فقط: «صور تانية» يرد برسالة عدم وجود صور إضافية.
+                    current_items[:] = self._items(3)[0]
+                    sent_images.clear()
+                    sent_texts.clear()
+                    mod.LAST_PRODUCT_IMAGE_BY_SENDER.clear()
+                    mod.send_product_image_for_query(
+                        self.SENDER, "عندك بادجي أزرق؟"
+                    )
+                    sent_images.clear()
+                    mod.send_product_image_for_query(
+                        self.SENDER, "صور تانية"
+                    )
+                    self.assertEqual(sent_images, [])
+                    self.assertEqual(len(sent_texts), 1)
+                    self.assertIn(
+                        "مفيش صور إضافية متاحة للمنتج «بادجي أزرق» حالياً.",
+                        sent_texts[0][1],
+                    )
+
+    def test_entrypoints_fallback_text_urls_and_time_budget(self):
+        for rel, mod_name in (
+            ("bot/api/index.py", "test_vercel_multi_images_fallback"),
+            ("whatsapp_bot.py", "test_render_multi_images_fallback"),
+        ):
+            with self.subTest(entrypoint=rel):
+                mod = _load_entrypoint(mod_name, rel)
+                current_items, urls = self._items(4)
+                sent_images = []
+                sent_texts = []
+
+                def fake_image_fail(to, image_url, caption=""):
+                    sent_images.append((to, image_url, caption))
+                    return False
+
+                def fake_text(to, text):
+                    sent_texts.append((to, text))
+                    return True
+
+                with contextlib.ExitStack() as stack:
+                    self._enter_stock_patches(stack, mod, current_items)
+                    stack.enter_context(
+                        mock.patch.object(
+                            mod,
+                            "send_whatsapp_image",
+                            side_effect=fake_image_fail,
+                        )
+                    )
+                    stack.enter_context(
+                        mock.patch.object(
+                            mod,
+                            "send_whatsapp_text",
+                            side_effect=fake_text,
+                        )
+                    )
+                    mod.send_product_image_for_query(
+                        self.SENDER, "عندك بادجي أزرق؟"
+                    )
+                self.assertEqual(
+                    [url for _, url, _ in sent_images], urls[:3]
+                )
+                self.assertEqual(len(sent_texts), 1)
+                fallback_text = sent_texts[0][1]
+                self.assertIn("صور بادجي أزرق:", fallback_text)
+                for url in urls[:3]:
+                    self.assertIn(url, fallback_text)
+
+                # تجاوز الميزانية الزمنية يوقف إرسال بقية الصور.
+                sent_images.clear()
+                sent_texts.clear()
+                fake_time = mock.Mock(
+                    monotonic=mock.Mock(side_effect=[0.0, 30.0])
+                )
+
+                def fake_image_ok(to, image_url, caption=""):
+                    sent_images.append((to, image_url, caption))
+                    return True
+
+                with contextlib.ExitStack() as stack:
+                    self._enter_stock_patches(stack, mod, current_items)
+                    stack.enter_context(
+                        mock.patch.object(mod, "time", fake_time)
+                    )
+                    stack.enter_context(
+                        mock.patch.object(
+                            mod,
+                            "send_whatsapp_image",
+                            side_effect=fake_image_ok,
+                        )
+                    )
+                    stack.enter_context(
+                        mock.patch.object(
+                            mod,
+                            "send_whatsapp_text",
+                            side_effect=fake_text,
+                        )
+                    )
+                    mod.send_product_image_for_query(
+                        self.SENDER, "عندك بادجي أزرق؟"
+                    )
+                self.assertEqual(
+                    [url for _, url, _ in sent_images], [urls[0]]
+                )
+                self.assertEqual(sent_texts, [])
 
 
 class BotFallbackTests(unittest.TestCase):

@@ -37,10 +37,10 @@ from shared_core import (  # noqa: E402
     is_no_sale_animal_intent,
     normalize_arabic,
     normalize_msisdn,
-    normalize_product_image_url,
     parse_inventory_csv,
+    plan_product_image_send,
+    PRODUCT_IMAGE_SEND_BUDGET_SECONDS,
     prioritize_live_fish,
-    resolve_product_image_item,
     safe_error_summary,
     send_whatsapp_image_cloud,
     verify_meta_signature,
@@ -276,36 +276,61 @@ def get_direct_drive_url(drive_url):
     return url
 
 def send_product_image_for_query(sender, prompt, history=None, assistant_reply=""):
-    """إرسال صورة المنتج المطابق من عمود «رابط الصورة» إن وُجدت وكانت متاحة.
+    """إرسال صور المنتج المطابق من أعمدة «رابط الصورة» إن وُجدت وكانت متاحة.
 
-    يدعم المتابعة مثل «عايز الصورة» عبر سجل المحادثة وآخر منتج مذكور لنفس المرسل.
+    يدعم تعدد الصور: يرسل أول 3 صور عند السؤال عن المنتج أو المتابعة مثل
+    «عايز الصورة»، ثم يرسل الباقي عند طلب «صور تانية / باقي الصور»، مع
+    الاعتماد على سجل المحادثة وآخر منتج مذكور لنفس المرسل.
     """
     try:
         refresh_inventory_cache()
         items = INVENTORY_CACHE.get("items") or []
         cache_key = make_chat_key("last_product", sender)
         fallback_item = LAST_PRODUCT_IMAGE_BY_SENDER.get(cache_key)
-        item = resolve_product_image_item(
+        plan = plan_product_image_send(
             prompt,
             items,
             history=history,
             assistant_reply=assistant_reply,
             fallback_item=fallback_item,
         )
-        if not item:
+        if not plan:
             return
+        item = plan.get("item") or {}
         if len(LAST_PRODUCT_IMAGE_BY_SENDER) > 1000:
             LAST_PRODUCT_IMAGE_BY_SENDER.clear()
         LAST_PRODUCT_IMAGE_BY_SENDER[cache_key] = item
-        image_url = normalize_product_image_url(item.get("image"))
-        if not image_url:
+
+        images = plan.get("images") or []
+        total = int(plan.get("total_images") or len(images))
+        start_index = int(plan.get("start_index") or 1)
+        if not images:
+            if plan.get("more_requested") and WHATSAPP_TOKEN and PHONE_NUMBER_ID:
+                send_whatsapp_text(
+                    sender,
+                    f"مفيش صور إضافية متاحة للمنتج «{item.get('product', '').strip()}» حالياً.",
+                )
             return
-        caption = format_product_image_caption(item)
-        sent = send_whatsapp_image(sender, image_url, caption=caption)
-        if not sent and WHATSAPP_TOKEN and PHONE_NUMBER_ID:
+
+        started_at = time.monotonic()
+        sent_count = 0
+        for offset, image_url in enumerate(images):
+            if (
+                offset
+                and time.monotonic() - started_at > PRODUCT_IMAGE_SEND_BUDGET_SECONDS
+            ):
+                print("WA_PRODUCT_IMAGE_SKIPPED: time budget", flush=True)
+                break
+            caption = format_product_image_caption(
+                item, index=start_index + offset, total=total
+            )
+            if send_whatsapp_image(sender, image_url, caption=caption):
+                sent_count += 1
+        if not sent_count and WHATSAPP_TOKEN and PHONE_NUMBER_ID:
             send_whatsapp_text(
                 sender,
-                f"صورة {item.get('product', '').strip()}:\n{image_url}",
+                f"صور {item.get('product', '').strip()}:\n"
+                + "\n".join(images),
             )
     except Exception as e:
         print("WA_PRODUCT_IMAGE_ERROR:", safe_error_summary(e), flush=True)
