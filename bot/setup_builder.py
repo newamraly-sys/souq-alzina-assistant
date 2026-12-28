@@ -528,6 +528,7 @@ class SetupPlan:
     extras: List[dict] = field(default_factory=list)
     extra_roles: List[str] = field(default_factory=list)
     missing_roles: List[str] = field(default_factory=list)
+    missing_role_unavailable: Dict[str, List[dict]] = field(default_factory=dict)
     fish_suggestions: List[dict] = field(default_factory=list)
     total: float = 0.0
     has_unknown_price: bool = False
@@ -1040,6 +1041,32 @@ def _build_role_candidates(
     return candidates, extras_raw
 
 
+def _find_unavailable_role_items(
+    role: str,
+    items: Sequence[Any],
+    profile_getter: Any,
+) -> List[dict]:
+    """أصناف المخزون التي تصنّف إلى هذا الدور لكنها غير متوفرة حالياً."""
+    found: List[dict] = []
+    seen = set()
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        try:
+            if _classify_item_role(it, profile_getter(it)) != role:
+                continue
+        except Exception:
+            continue
+        if it.get("available"):
+            continue
+        product = str(it.get("product") or "").strip()
+        if not product or product in seen:
+            continue
+        seen.add(product)
+        found.append(it)
+    return found
+
+
 def build_setup_plan(
     items: Sequence[Any],
     request_or_query: Any,
@@ -1091,6 +1118,10 @@ def build_setup_plan(
         role for role in _REQUIRED_ROLE_ORDER
         if role in required_roles and not candidates.get(role)
     ]
+    plan.missing_role_unavailable = {
+        role: _find_unavailable_role_items(role, valid_items, profile_getter)
+        for role in plan.missing_roles
+    }
 
     min_price_by_role: Dict[str, float] = {}
     for role in present_roles:
@@ -1378,9 +1409,24 @@ def format_setup_reply(
             f"{format_item_price(item)}"
         )
 
+    if plan.selected or plan.extras:
+        lines.append("✅ التوفر: جميع الأصناف المختارة متوفرة حالياً.")
+
     if plan.missing_roles:
         missing_labels = "، ".join(_role_label(r) for r in plan.missing_roles)
         lines.append(f"⚠️ غير متوفر حالياً من الأساسيات: {missing_labels}.")
+        unavailable_map = plan.missing_role_unavailable or {}
+        for role in plan.missing_roles:
+            unavailable = unavailable_map.get(role) or []
+            if not unavailable:
+                continue
+            names = "، ".join(
+                str(it.get("product") or "") for it in unavailable
+            )
+            lines.append(
+                f"   • {_role_label(role)} غير متوفر حالياً "
+                f"(الموجود في المخزون وغير متوفر: {names})."
+            )
 
     if plan.selected or plan.extras:
         if plan.has_unknown_price:

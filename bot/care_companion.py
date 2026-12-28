@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from shared_core import DEFAULT_SHOP_WHATSAPP, normalize_arabic
 
@@ -70,6 +70,7 @@ class CarePlan:
     tasks: List[CareTask]
     entity_label: str
     start_label: str
+    availability: Optional[Dict[str, List[str]]] = None
 
     @property
     def all_tasks(self) -> List[CareTask]:
@@ -359,6 +360,50 @@ def find_last_create_request(history: Any) -> Optional[CareRequest]:
     return None
 
 
+def _role_label_from_setup(role: str) -> str:
+    try:
+        import setup_builder as sb
+        return sb.ROLE_LABELS.get(role, role)
+    except Exception:
+        return role
+
+
+def _required_care_roles(
+    entity: Optional[str],
+    fish_key: Optional[str] = None,
+) -> List[str]:
+    if entity != "fish":
+        return []
+    try:
+        import setup_builder as sb
+        roles = {"tank", "filter", "substrate", "conditioner", "food"}
+        rule = sb.FISH_RULES_BY_KEY.get(fish_key or "")
+        if rule is not None and rule.tropical:
+            roles.add("heater")
+        return sorted(roles)
+    except Exception:
+        return []
+
+
+def _inventory_role_products(items: Sequence[Any]) -> Dict[str, List[str]]:
+    """توفر الأدوار (كأسماء المنتجات) في المخزون الفعلي."""
+    try:
+        import setup_builder as sb
+        import catalog_scope
+        valid = [
+            it for it in (items or [])
+            if isinstance(it, dict) and str(it.get("product") or "").strip()
+        ]
+        profile_getter = catalog_scope.get_item_profile
+        candidates, _extras = sb._build_role_candidates(valid, profile_getter)
+    except Exception:
+        return {}
+    return {
+        role: sorted({str(it.get("product") or "") for it in cands})
+        for role, cands in candidates.items()
+    }
+
+
 def _is_due_request(query: Any) -> bool:
     norm = normalize_arabic(str(query or ""))
     for term in ("اليوم", "تذكيرات", "مهمات"):
@@ -397,6 +442,17 @@ def format_care_plan_reply(
         else:
             suffix = ""
         lines.append(f"▫️ (يوم {task.day}) {task.text}{suffix}")
+    if plan.availability is not None:
+        lines.append("- توفر المعدات من المخزون:")
+        for role in _required_care_roles(plan.request.entity, plan.request.fish_key):
+            products = (plan.availability or {}).get(role) or []
+            if products:
+                lines.append(
+                    f"  • {_role_label_from_setup(role)}: متوفر "
+                    f"({', '.join(products)})"
+                )
+            else:
+                lines.append(f"  • {_role_label_from_setup(role)}: غير متوفر حالياً")
     if due_only:
         lines.append("ℹ️ تُعرض المهام المستحقة اعتباراً من اليوم فقط.")
     return "\n".join(lines)
@@ -425,6 +481,8 @@ def build_care_reply(
                     return format_care_missing_info_reply(req), None
                 base = req
             plan = build_care_plan(base)
+            if items is not None:
+                plan.availability = _inventory_role_products(items)
             due_only = _is_due_request(query)
             reply = format_care_plan_reply(
                 plan, shop_url=shop_url, due_only=due_only, history=history
@@ -435,6 +493,8 @@ def build_care_reply(
         if req.needs_more_info or req.entity is None:
             return format_care_missing_info_reply(req), None
         plan = build_care_plan(req)
+        if items is not None:
+            plan.availability = _inventory_role_products(items)
         reply = format_care_plan_reply(plan, shop_url=shop_url)
         return reply, plan
     except Exception:

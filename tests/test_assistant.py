@@ -2777,6 +2777,30 @@ class SetupBuilderTests(unittest.TestCase):
                 self.assertGreaterEqual(cart.get(item_id, 0), 1, item_id)
 
 
+    def test_missing_role_unavailable_items_are_listed_and_availability_note(self):
+        items = make_setup_items()
+        heater_items = [it for it in items if "سخان" in it["product"]]
+        for it in heater_items:
+            it["available"] = False
+        plan = sb.build_setup_plan(items, "حوض كامل للفيتا بميزانية 1500")
+        self.assertIn("heater", plan.missing_roles)
+        self.assertEqual(
+            len(plan.missing_role_unavailable.get("heater", [])), len(heater_items)
+        )
+        for it in heater_items:
+            self.assertIn(it, plan.missing_role_unavailable["heater"])
+        reply = sb.format_setup_reply(plan, shop_url="0100000000")
+        self.assertIn("غير متوفر حالياً", reply)
+        for it in heater_items:
+            self.assertIn(it["product"], reply)
+        self.assertIn(
+            "✅ التوفر: جميع الأصناف المختارة متوفرة حالياً.", reply
+        )
+
+
+
+
+
 class CareCompanionTests(unittest.TestCase):
     def test_parse_care_request_only_for_care_intent(self):
         req = cc.parse_care_request("عايز رعاية حوض سمك")
@@ -2812,6 +2836,16 @@ class CareCompanionTests(unittest.TestCase):
         bird_plan = cc.build_care_plan(bird_req)
         bird_texts = " ".join(t.text for t in bird_plan.tasks)
         self.assertIn("10–12 ساعة نوم هادئة", bird_texts)
+
+    def test_care_plan_includes_availability_note(self):
+        items = make_setup_items()
+        reply, _plan = cc.build_care_reply(items, "عايز رعاية للجوبي")
+        self.assertIn("توفر المعدات من المخزون:", reply)
+        self.assertIn("الحوض: متوفر", reply)
+        self.assertIn("السخان: متوفر", reply)
+        no_filter = [it for it in items if not it["product"].startswith("فلتر")]
+        reply2, _plan2 = cc.build_care_reply(no_filter, "عايز رعاية للجوبي")
+        self.assertIn("الفلتر: غير متوفر حالياً", reply2)
 
     def test_find_last_create_request_and_show_mode(self):
         history = [
