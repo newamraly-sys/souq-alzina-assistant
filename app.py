@@ -32,6 +32,7 @@ if str(_BOT_DIR) not in sys.path:
 from shared_core import (  # noqa: E402
     DEFAULT_SHOP_WHATSAPP,
     INVENTORY_PROMPT_MAX_CHARS,
+    build_care_guard,
     build_food_reply,
     build_live_bird_reply,
     build_live_fish_reply,
@@ -1395,12 +1396,21 @@ if prompt:
         )
 
         # حراس الرد المباشر من الشيت قبل استدعاء النموذج:
-        # الأسماك الحية، الطيور الحية، الطعام حسب نوع الحيوان، الحيوانات غير المباعة حية،
-        # ثم «جهّز لي الحوض»، ثم الردود المحددة النطاق.
+        # رفيق الرعاية بعد الشراء، ثم الأسماك الحية، الطيور الحية، الطعام حسب
+        # نوع الحيوان، الحيوانات غير المباعة حية، ثم «جهّز لي الحوض»،
+        # ثم الردود المحددة النطاق.
         guard_reply = None
         setup_plan = None
         if not img_bytes:
-            if is_live_fish_intent(prompt):
+            care_reply, _care_plan = build_care_guard(
+                inventory_items,
+                WHATSAPP_NUMBER,
+                prompt,
+                history=history_for_retrieval,
+            )
+            if care_reply:
+                guard_reply = care_reply
+            elif is_live_fish_intent(prompt):
                 guard_reply = build_live_fish_reply(
                     inventory_items,
                     WHATSAPP_NUMBER,

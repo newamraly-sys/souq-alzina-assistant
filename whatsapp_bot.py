@@ -22,6 +22,7 @@ if str(_BOT_DIR) not in sys.path:
 from shared_core import (  # noqa: E402
     DEFAULT_SHOP_WHATSAPP,
     INVENTORY_PROMPT_MAX_CHARS,
+    build_care_guard_reply,
     build_food_reply,
     build_live_bird_reply,
     build_live_fish_reply,
@@ -218,6 +219,12 @@ def _get_direct_guard_reply(prompt, img_bytes, history=None):
     if img_bytes or not prompt:
         return None
     items, _ = get_inventory_snapshot()
+    # رفيق الرعاية بعد الشراء أولاً (حتمي، ولا يخترق أسئلة التوفر/السعر).
+    care_reply = build_care_guard_reply(
+        items, MAIN_SHOP_WHATSAPP, prompt, history=history
+    )
+    if care_reply:
+        return care_reply
     if is_live_fish_intent(prompt):
         return build_live_fish_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     if is_live_bird_intent(prompt):

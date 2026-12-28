@@ -25,6 +25,7 @@ if str(BOT_DIR) not in sys.path:
 
 import assistant_policy as ap  # noqa: E402
 import catalog_scope as cscope  # noqa: E402
+import care_companion as cc  # noqa: E402
 import conversation_store as cs  # noqa: E402
 import knowledge_engine as ke  # noqa: E402
 import setup_builder as sb  # noqa: E402
@@ -2776,6 +2777,121 @@ class SetupBuilderTests(unittest.TestCase):
                 self.assertGreaterEqual(cart.get(item_id, 0), 1, item_id)
 
 
+class CareCompanionTests(unittest.TestCase):
+    def test_parse_care_request_only_for_care_intent(self):
+        req = cc.parse_care_request("عايز رعاية حوض سمك")
+        self.assertIsNotNone(req)
+        self.assertEqual(req.mode, "create")
+        self.assertEqual(req.entity, "fish")
+        show = cc.parse_care_request("كشف رفيق الرعاية")
+        self.assertEqual(show.mode, "show")
+        self.assertIsNone(cc.parse_care_request("ما هي أساسيات رعاية السمك"))
+        self.assertIsNone(cc.parse_care_request("أحصى رعاية السمك"))
+        self.assertIsNone(cc.parse_care_request("بكام حوض سمك؟"))
+        missing = cc.parse_care_request("عايز رعاية")
+        self.assertIsNone(missing)
+        purchased = cc.parse_care_request("اشتريت طعام عايز رعاية")
+        self.assertIsNotNone(purchased)
+        self.assertTrue(purchased.needs_more_info)
+
+    def test_plan_tasks_and_due_tasks(self):
+        req = cc.parse_care_request("عايز رعاية حوض سمك")
+        self.assertEqual(req.entity, "fish")
+        plan = cc.build_care_plan(req)
+        all_texts = " ".join(t.text for t in plan.tasks)
+        self.assertIn("تغيير جزء من الماء 20–30% أسبوعياً", all_texts)
+        self.assertIn("لا تُضف الأسماك قبل اكتمال دورة المياه", all_texts)
+        due = cc.plan_due_tasks(plan)
+        self.assertEqual([t.day for t in due], [0, 0])
+        due_only_reply = cc.format_care_plan_reply(plan, due_only=True)
+        self.assertNotIn("تغيير جزء من الماء", due_only_reply)
+        self.assertIn("تُعرض المهام المستحقة اعتباراً من اليوم فقط", due_only_reply)
+
+        bird_req = cc.parse_care_request("عايز رعاية للكناري")
+        self.assertEqual(bird_req.entity, "bird")
+        bird_plan = cc.build_care_plan(bird_req)
+        bird_texts = " ".join(t.text for t in bird_plan.tasks)
+        self.assertIn("10–12 ساعة نوم هادئة", bird_texts)
+
+    def test_find_last_create_request_and_show_mode(self):
+        history = [
+            {"role": "user", "content": "اشتريت حوض سمك جديد، عايز رعاية"},
+            {"role": "assistant", "content": "هذا رفيق الرعاية"},
+            {"role": "user", "content": "كشف رفيق الرعاية"},
+        ]
+        base = cc.find_last_create_request(history)
+        self.assertIsNotNone(base)
+        self.assertEqual(base.entity, "fish")
+        reply, plan = cc.build_care_reply([], "كشف رفيق الرعاية", history=history)
+        self.assertIsNotNone(reply)
+        self.assertIn("رفيق الرعاية بعد الشراء", reply)
+        self.assertIn("بدء البرنامج", reply)
+        due_reply, _ = cc.build_care_reply(
+            [], "كشف التذكيرات اليوم", history=history
+        )
+        self.assertIsNotNone(due_reply)
+        self.assertIn("تُعرض المهام المستحقة اعتباراً من اليوم فقط", due_reply)
+        # بلا طلب إنشاء سابق: طلب الرعاية يعرض ما هو مطلوب لتحديد النوع.
+        empty_show = cc.build_care_reply([], "كشف رفيق الرعاية", history=[])
+        self.assertIsNotNone(empty_show[0])
+        self.assertIn("نوع الكائن", empty_show[0])
+
+    def test_shared_core_care_guard_and_boundaries(self):
+        items = make_setup_items()
+        reply = sc.build_care_guard_reply(
+            items, "201063512728", "عايز رعاية للجوبي"
+        )
+        self.assertIn("رفيق الرعاية بعد الشراء", reply)
+        self.assertIn("الجوبي", reply)
+        self.assertIsNone(
+            sc.build_care_guard_reply(
+                items, "201063512728", "ما هي أساسيات رعاية السمك"
+            )
+        )
+        self.assertIsNone(
+            sc.build_care_guard_reply(items, "201063512728", "بكام حوض سمك؟")
+        )
+
+    def test_entrypoints_care_guard_and_regular_queries_unchanged(self):
+        items = make_setup_items()
+        idx = _load_entrypoint("test_vercel_care_mod", "bot/api/index.py")
+        care_reply = idx.get_direct_guard_reply("عايز رعاية للجوبي", items)
+        self.assertIsNotNone(care_reply)
+        self.assertIn("رفيق الرعاية", care_reply)
+        budget_check = idx.get_direct_guard_reply("بكام حوض سمك كامل؟", items)
+        self.assertIsNotNone(budget_check)
+        self.assertNotIn("رفيق الرعاية", budget_check)
+
+        wb = _load_entrypoint("test_render_care_mod", "whatsapp_bot.py")
+        render_care = wb._get_direct_guard_reply("عايز رعاية للجوبي", None)
+        self.assertIsNotNone(render_care)
+        self.assertIn("رفيق الرعاية", render_care)
+
+        app_src = (ROOT / "app.py").read_text(encoding="utf-8")
+        self.assertIn("build_care_guard", app_src)
+
+    def test_streamlit_care_guard_reply(self):
+        env = {
+            "GROQ_API_KEY": "",
+            "GEMINI_API_KEY": "",
+            "SHEET_CSV_URL": "",
+            "ORDER_WEBHOOK_URL": "",
+            "UPSTASH_REDIS_REST_URL": "",
+            "UPSTASH_REDIS_REST_TOKEN": "",
+        }
+        with mock.patch.dict(os.environ, env):
+            from streamlit.testing.v1 import AppTest
+
+            at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+            at.run()
+            self.assertFalse([str(e.value) for e in at.exception])
+            at.chat_input[0].set_value("عايز رعاية للجوبي").run()
+            self.assertFalse([str(e.value) for e in at.exception])
+            messages = at.session_state.messages
+            self.assertEqual(len(messages), 2)
+            self.assertIn("رفيق الرعاية بعد الشراء", messages[-1]["content"])
+
+
 class EntryPointSmokeTests(unittest.TestCase):
     def test_entrypoints_compile(self):
         paths = [
@@ -2785,6 +2901,7 @@ class EntryPointSmokeTests(unittest.TestCase):
             BOT_DIR / "shared_core.py",
             BOT_DIR / "catalog_scope.py",
             BOT_DIR / "setup_builder.py",
+            BOT_DIR / "care_companion.py",
             BOT_DIR / "knowledge_engine.py",
             BOT_DIR / "assistant_policy.py",
             BOT_DIR / "conversation_store.py",
@@ -2804,6 +2921,7 @@ class EntryPointSmokeTests(unittest.TestCase):
             "_render_used_sources",
             'channel="app"',
             "build_scoped_catalog_reply",
+            "build_care_guard",
         ):
             self.assertIn(needle, app_src)
 
@@ -2818,6 +2936,7 @@ class EntryPointSmokeTests(unittest.TestCase):
                 "build_live_bird_reply",
                 "build_no_sale_animal_reply",
                 "build_scoped_catalog_reply",
+                "build_care_guard_reply",
                 "get_conversation_store().ping()",
             ):
                 self.assertIn(needle, src, f"{rel}: {needle}")

@@ -22,6 +22,7 @@ from shared_core import (  # noqa: E402
     DEFAULT_SHOP_WHATSAPP,
     EGYPT_TZ,
     INVENTORY_PROMPT_MAX_CHARS,
+    build_care_guard_reply,
     build_food_reply,
     build_live_bird_reply,
     build_live_fish_reply,
@@ -205,6 +206,12 @@ def get_direct_guard_reply(prompt, items, history=None):
     والردود المحددة النطاق للتوفر/السعر مثل «أحواض للسمك» و«ديكور للحوض»)."""
     if not prompt:
         return None
+    # رفيق الرعاية بعد الشراء أولاً (حتمي، ولا يخترق أسئلة التوفر/السعر).
+    care_reply = build_care_guard_reply(
+        items, MAIN_SHOP_WHATSAPP, prompt, history=history
+    )
+    if care_reply:
+        return care_reply
     if is_live_fish_intent(prompt):
         return build_live_fish_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     if is_live_bird_intent(prompt):

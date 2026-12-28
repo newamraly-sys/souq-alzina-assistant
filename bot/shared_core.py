@@ -1800,6 +1800,30 @@ def get_unclassified_aquarium_report(items, limit=6):
         return ""
 
 
+def _care_companion_module():
+    """استيراد وحدة رفيق الرعاية محلياً (كما في بناء التجهيزة)."""
+    import care_companion
+    return care_companion
+
+
+def build_care_guard(items, shop_url=DEFAULT_SHOP_WHATSAPP, query="", history=None):
+    """إرجاع (الرد، خطة رفيق الرعاية) إن كانت الرسالة عن رعاية بعد الشراء، وإلا (None, None)."""
+    try:
+        cc = _care_companion_module()
+        return cc.build_care_reply(items, query=query, history=history, shop_url=shop_url)
+    except Exception as exc:
+        logging.warning("Care companion guard skipped: %s", type(exc).__name__)
+        return None, None
+
+
+def build_care_guard_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query="", history=None):
+    """رد مباشر موثق لطلب «رفيق الرعاية بعد الشراء»."""
+    reply, _plan = build_care_guard(
+        items, shop_url=shop_url, query=query, history=history
+    )
+    return reply
+
+
 # ==========================================
 # حارس الطيور الحية (بيع طيور الزينة الحية من الشيت)
 # ==========================================
