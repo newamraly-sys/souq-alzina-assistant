@@ -27,6 +27,7 @@ from shared_core import (  # noqa: E402
     build_live_fish_reply,
     build_no_sale_animal_reply,
     build_prompt_inventory_text,
+    build_scoped_catalog_reply,
     format_inventory_text,
     format_price,
     format_product_image_caption,
@@ -41,10 +42,15 @@ from shared_core import (  # noqa: E402
     plan_product_image_send,
     PRODUCT_IMAGE_SEND_BUDGET_SECONDS,
     prioritize_live_fish,
+    resolve_catalog_scope,
     safe_error_summary,
+    select_items_for_scope,
     send_whatsapp_image_cloud,
     verify_meta_signature,
 )
+# استيراد صريح حتى تُضمَّن وحدة فهم النطاق في حزمة دالة Vercel
+# (shared_core يستوردها محلياً وقت التشغيل لتفادي الاستيراد الدائري).
+import catalog_scope  # noqa: E402,F401
 from knowledge_engine import build_knowledge_prompt  # noqa: E402
 from assistant_policy import (  # noqa: E402
     build_conversation_context,
@@ -192,7 +198,8 @@ def get_compact_catalog_for_prompt(max_chars=60000):
     return "\n".join(entries)
 
 def get_direct_guard_reply(prompt, items, history=None):
-    """ردود مباشرة مدققة من الشيت (الأسماك/الطيور الحية، الطعام، الحيوانات غير المباعة حية)."""
+    """ردود مباشرة مدققة من الشيت (الأسماك/الطيور الحية، الطعام، الحيوانات غير المباعة حية،
+    والردود المحددة النطاق للتوفر/السعر مثل «أحواض للسمك» و«ديكور للحوض»)."""
     if not prompt:
         return None
     if is_live_fish_intent(prompt):
@@ -203,6 +210,11 @@ def get_direct_guard_reply(prompt, items, history=None):
         return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     if is_no_sale_animal_intent(prompt):
         return build_no_sale_animal_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
+    scoped_reply = build_scoped_catalog_reply(
+        items, MAIN_SHOP_WHATSAPP, prompt, history=history
+    )
+    if scoped_reply:
+        return scoped_reply
     return None
 
 
@@ -219,10 +231,25 @@ def search_catalog_fallback(prompt, history=None):
     if guard_reply:
         return guard_reply
 
+    scope = resolve_catalog_scope(prompt, history=history)
+    scope_allowed_ids = None
+    if (
+        scope is not None
+        and scope.facets
+        and not scope.is_advice
+        and not scope.general_catalog
+    ):
+        scoped_items = select_items_for_scope(items, scope, prompt)
+        if not scoped_items:
+            return None
+        scope_allowed_ids = {id(it) for it in scoped_items}
+
     p_tokens = {w for w in p_norm.split() if len(w) >= 2}
     scored = []
 
     for it in items:
+        if scope_allowed_ids is not None and id(it) not in scope_allowed_ids:
+            continue
         prod_norm = _norm_ar_text(it.get("product", ""))
         aliases_norm = _norm_ar_text(it.get("aliases", ""))
         cat_norm = _norm_ar_text(it.get("category", ""))

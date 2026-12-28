@@ -24,6 +24,7 @@ if str(BOT_DIR) not in sys.path:
     sys.path.insert(0, str(BOT_DIR))
 
 import assistant_policy as ap  # noqa: E402
+import catalog_scope as cscope  # noqa: E402
 import conversation_store as cs  # noqa: E402
 import knowledge_engine as ke  # noqa: E402
 import shared_core as sc  # noqa: E402
@@ -70,6 +71,29 @@ ITEMS = [
     make_item("فايتر", "أسماك وكائنات حية", 35, aliases="بيتا"),
     make_item("نبات بوتس", "نباتات زينة خضراء", 80),
 ]
+
+
+def make_scope_items():
+    return [
+        make_item("دراي قطط", "طعام", 120, aliases="طعام قطط", notes="للقطط"),
+        make_item(
+            "دراي قطط سلمون", "طعام", 135, notes="للقطط", available=False
+        ),
+        make_item("دراي كلاب", "طعام", 150, aliases="طعام كلاب", notes="للكلاب"),
+        make_item("دراي أسماك", "طعام", 60, notes="للأسماك"),
+        make_item("دراي شامبو للقطط", "العناية والنظافة", 90),
+        make_item("حوض سمك زجاج 60 سم", "لوازم أسماك الزينة والمعدات", 500),
+        make_item(
+            "حوض سمك 30 سم",
+            "لوازم أسماك الزينة والمعدات",
+            250,
+            available=False,
+        ),
+        make_item("ديكور للحوض", "لوازم أسماك الزينة والمعدات", 80),
+        make_item("جرش أحواض", "لوازم أسماك الزينة والمعدات", 30),
+        make_item("رمل قطط", "رمل قطط", 70),
+        make_item("بادجي أزرق", "طيور زينة حية", 150),
+    ]
 
 
 class KnowledgeEngineTests(unittest.TestCase):
@@ -435,6 +459,188 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(sc.is_food_query_intent("بكام دراي قطط؟"))
         self.assertEqual(sc.detect_animal_types("رمل رست كات"), {"cat"})
 
+    def test_food_guard_distinguishes_dry_shampoo_and_existence_wording(self):
+        items = make_scope_items()
+        for query in ("هل يوجد دراي للقطط؟", "يوجد دراي قطط؟"):
+            self.assertTrue(sc.is_food_query_intent(query), query)
+        for query in (
+            "بكام دراي الشامبو للقطط؟",
+            "عندكم دراي شامبو؟",
+            "هل يوجد شامبو جاف للقطط؟",
+        ):
+            self.assertFalse(sc.is_food_query_intent(query), query)
+
+        self.assertTrue(sc.is_food_item(items[0]))
+        self.assertFalse(sc.is_food_item(items[4]))  # دراي شامبو = عناية
+        self.assertFalse(sc.is_no_sale_animal_intent("بكام دراي الشامبو للقطط؟"))
+
+        # أصناف العناية والأواني التي تشترك في كلمة «دراي/طعام» ليست طعاماً.
+        bowls = make_item(
+            "أطباق طعام بلاستيك قطط وكلاب", "مستلزمات وإكسسوارات", 25,
+            notes="للقطط والكلاب",
+        )
+        shampoo = make_item(
+            "دراي شامبو قطط وكلاب أومني جارد", "نظافة وعناية", 50,
+            notes="للقطط والكلاب",
+        )
+        dry_food = make_item(
+            "دراي فود قطط دودزى بريميوم 15 كجم بالكيلو", "طعام", 65,
+            notes="للقطط",
+        )
+        self.assertFalse(sc.is_food_item(bowls))
+        self.assertFalse(sc.is_food_item(shampoo))
+        self.assertTrue(sc.is_food_item(dry_food))
+        cat_food_items = [bowls, shampoo, dry_food]
+        reply = sc.build_food_reply(cat_food_items, "201063512728", "دراي قطط")
+        self.assertIn("دراي فود قطط دودزى بريميوم", reply)
+        self.assertNotIn("أطباق طعام", reply)
+        self.assertNotIn("دراي شامبو", reply)
+
+        reply = sc.build_food_reply(
+            items, "201063512728", "هل يوجد دراي للقطط؟"
+        )
+        self.assertIn("دراي قطط", reply)
+        self.assertNotIn("دراي كلاب", reply)
+        self.assertNotIn("دراي شامبو", reply)
+        self.assertNotIn("بادجي", reply)
+
+        ask_reply = sc.build_food_reply(items, "201063512728", "هل يوجد دراي؟")
+        self.assertIn("لأي حيوان", ask_reply)
+        self.assertNotIn("دراي قطط", ask_reply)
+
+    def test_scoped_catalog_guard_replies_for_tanks_decor_and_gravel(self):
+        items = make_scope_items()
+        tanks = sc.build_scoped_catalog_reply(
+            items, "201063512728", "أحواض للسمك"
+        )
+        self.assertIn("حوض سمك زجاج 60 سم", tanks)
+        self.assertIn("500", tanks)
+        self.assertIn("حوض سمك 30 سم", tanks)
+        self.assertIn("غير متوفر", tanks)
+        self.assertNotIn("ديكور", tanks)
+        self.assertNotIn("جرش", tanks)
+
+        decor = sc.build_scoped_catalog_reply(
+            items, "201063512728", "ديكور للحوض"
+        )
+        self.assertIn("ديكور للحوض", decor)
+        self.assertNotIn("حوض سمك", decor)
+        self.assertNotIn("جرش", decor)
+
+        gravel = sc.build_scoped_catalog_reply(
+            items, "201063512728", "جرش أحواض"
+        )
+        self.assertIn("جرش أحواض", gravel)
+        self.assertNotIn("حوض سمك", gravel)
+        self.assertNotIn("ديكور", gravel)
+
+        mixed = sc.build_scoped_catalog_reply(
+            items, "201063512728", "بكام دراي قطط ورمل قطط؟"
+        )
+        self.assertIn("دراي قطط", mixed)
+        self.assertIn("رمل قطط", mixed)
+        self.assertNotIn("دراي كلاب", mixed)
+        self.assertNotIn("دراي شامبو", mixed)
+
+        shampoo = sc.build_scoped_catalog_reply(
+            items, "201063512728", "بكام دراي الشامبو للقطط؟"
+        )
+        self.assertIn("دراي شامبو للقطط", shampoo)
+        self.assertNotIn("دراي قطط", shampoo)
+
+        # الأسئلة الاستشارية تبقى للنموذج مع مخزون مقيّد بالنطاق.
+        self.assertIsNone(
+            sc.build_scoped_catalog_reply(
+                items, "201063512728", "إيه أفضل سمك لحوض صغير؟"
+            )
+        )
+
+    def test_scoped_guard_mixed_long_request_history_and_clarification(self):
+        items = make_scope_items()
+        long_mixed = (
+            "محتاج 1 كيلو دراي دودزي جنيور وكيس رمل رست كات اسمر 5 لتر"
+        )
+        scope = cscope.resolve_catalog_query(long_mixed)
+        self.assertTrue(scope.is_mixed)
+        self.assertEqual(
+            {(f.kind, tuple(sorted(f.animals))) for f in scope.facets},
+            {("dry_food", ("cat",)), ("litter", ("cat",))},
+        )
+        self.assertFalse(sc.is_food_query_intent(long_mixed))
+        self.assertFalse(sc.is_no_sale_animal_intent(long_mixed))
+        mixed_reply = sc.build_scoped_catalog_reply(
+            items, "201063512728", long_mixed
+        )
+        self.assertIn("دراي قطط", mixed_reply)
+        self.assertIn("رمل قطط", mixed_reply)
+        self.assertNotIn("دراي كلاب", mixed_reply)
+        self.assertNotIn("دراي شامبو", mixed_reply)
+        self.assertNotIn("بادجي", mixed_reply)
+
+        # المتابعة من السجل: «بكام الدراي؟» بعد الحديث عن القطط = دراي قطط.
+        history = [
+            {"role": "user", "content": "عندكم طعام للقطط الصغيرة؟"},
+            {"role": "assistant", "content": "متوفر دراي قطط."},
+        ]
+        follow_scope = cscope.resolve_catalog_query(
+            "بكام الدراي؟", history=history
+        )
+        self.assertEqual(sorted(follow_scope.animals), ["cat"])
+        follow_reply = sc.build_scoped_catalog_reply(
+            items, "201063512728", "بكام الدراي؟", history=history
+        )
+        self.assertIn("دراي قطط", follow_reply)
+        self.assertNotIn("دراي كلاب", follow_reply)
+        self.assertNotIn("دراي شامبو", follow_reply)
+        self.assertNotIn("دراي أسماك", follow_reply)
+        food_history_reply = sc.build_food_reply(
+            items, "201063512728", "بكام الدراي؟", history=history
+        )
+        self.assertIn("دراي قطط", food_history_reply)
+        self.assertNotIn("دراي كلاب", food_history_reply)
+
+        # غياب نوع الحيوان في سؤال الطعام: يسأل العميل ولا يعرض أصنافاً.
+        ask_reply = sc.build_scoped_catalog_reply(
+            items, "201063512728", "بكام الدراي؟"
+        )
+        self.assertIn("لأي حيوان", ask_reply)
+        self.assertNotIn("دراي قطط", ask_reply)
+        self.assertNotIn("دراي كلاب", ask_reply)
+
+        # عند عدم وجود صنف داخل النطاق لا يخترع ولا يعرض أصنافاً من خارجه.
+        without_shampoo = [
+            it for it in items if it["product"] != "دراي شامبو للقطط"
+        ]
+        none_reply = sc.build_scoped_catalog_reply(
+            without_shampoo, "201063512728", "بكام دراي شامبو للقطط؟"
+        )
+        self.assertIn("لا توجد أصناف مسجلة مطابقة", none_reply)
+        self.assertNotIn("دراي قطط", none_reply)
+
+    def test_scoped_guard_does_not_trigger_live_or_no_sale_guards(self):
+        self.assertFalse(sc.is_live_fish_intent("أحواض للسمك"))
+        self.assertFalse(sc.is_live_fish_intent("ديكور للحوض"))
+        self.assertFalse(sc.is_live_fish_intent("جرش أحواض"))
+        self.assertFalse(sc.is_live_bird_intent("أحواض للسمك"))
+        for query in (
+            "بكام دراي الشامبو للقطط؟",
+            "عندكم دراي شامبو؟",
+            "عندكم شامبو قطط؟",
+            "بكام رمل قطط؟",
+        ):
+            self.assertFalse(sc.is_no_sale_animal_intent(query), query)
+        for query in (
+            "إيه أفضل سمك لحوض صغير؟",
+            "عندي حوض 60 لتر فيه سمك جوبي، إزاي أظبط درجة الحرارة؟",
+            "إيه المتوفر اليوم؟",
+        ):
+            self.assertIsNone(
+                sc.build_scoped_catalog_reply(
+                    make_scope_items(), "201063512728", query
+                ),
+                query,
+            )
+
     def test_no_sale_animal_guard(self):
         positives = [
             "القطط للبيع؟",
@@ -756,6 +962,126 @@ class InventoryPromptTests(unittest.TestCase):
         self.assertIn("جوبي", catalog_text)
         self.assertIn("بادجي أزرق", catalog_text)
 
+    def test_prompt_inventory_is_strictly_scoped(self):
+        items = make_scope_items()
+        dry_text = sc.build_prompt_inventory_text(
+            items, "هل يوجد دراي للقطط؟"
+        )
+        self.assertIn("نطاق الطلب: طعام جاف للقطط", dry_text)
+        self.assertIn("دراي قطط", dry_text)
+        # الأصناف غير المتوفرة داخل النطاق تبقى ظاهرة بحالتها.
+        self.assertIn("دراي قطط سلمون", dry_text)
+        self.assertIn("غير متوفر", dry_text)
+        # لا ملء للمساحة الفارغة بأصناف من خارج النطاق.
+        for outside in (
+            "دراي كلاب",
+            "دراي أسماك",
+            "دراي شامبو",
+            "بادجي أزرق",
+            "حوض سمك",
+            "ديكور للحوض",
+            "جرش أحواض",
+            "رمل قطط",
+        ):
+            self.assertNotIn(outside, dry_text)
+
+        tanks_text = sc.build_prompt_inventory_text(items, "أحواض للسمك")
+        self.assertIn("نطاق الطلب: أحواض", tanks_text)
+        self.assertIn("حوض سمك زجاج 60 سم", tanks_text)
+        self.assertIn("حوض سمك 30 سم", tanks_text)
+        self.assertNotIn("ديكور للحوض", tanks_text)
+        self.assertNotIn("جرش أحواض", tanks_text)
+        self.assertNotIn("دراي", tanks_text)
+
+        phrased_tanks = sc.build_prompt_inventory_text(
+            items, "إيه المتوفر اليوم من أحواض؟"
+        )
+        self.assertIn("نطاق الطلب: أحواض", phrased_tanks)
+        self.assertIn("حوض سمك زجاج 60 سم", phrased_tanks)
+        self.assertNotIn("ديكور للحوض", phrased_tanks)
+        self.assertNotIn("جرش أحواض", phrased_tanks)
+
+        decor_text = sc.build_prompt_inventory_text(items, "ديكور للحوض")
+        self.assertIn("ديكور للحوض", decor_text)
+        self.assertNotIn("حوض سمك", decor_text)
+        self.assertNotIn("جرش أحواض", decor_text)
+
+        gravel_text = sc.build_prompt_inventory_text(items, "جرش أحواض")
+        self.assertIn("جرش أحواض", gravel_text)
+        self.assertNotIn("حوض سمك", gravel_text)
+        self.assertNotIn("ديكور للحوض", gravel_text)
+
+        shampoo_text = sc.build_prompt_inventory_text(
+            items, "بكام دراي الشامبو للقطط؟"
+        )
+        self.assertIn("دراي شامبو للقطط", shampoo_text)
+        self.assertNotIn("دراي قطط", shampoo_text)
+        self.assertNotIn("دراي كلاب", shampoo_text)
+
+        mixed_text = sc.build_prompt_inventory_text(
+            items, "بكام دراي قطط ورمل قطط؟"
+        )
+        self.assertIn("دراي قطط", mixed_text)
+        self.assertIn("رمل قطط", mixed_text)
+        self.assertNotIn("دراي شامبو", mixed_text)
+        self.assertNotIn("دراي كلاب", mixed_text)
+
+        # عند غياب صنف داخل النطاق: لا يُعرض أي صنف من خارجه.
+        no_tanks = [it for it in items if "حوض" not in it["product"]]
+        empty_scoped = sc.build_prompt_inventory_text(no_tanks, "أحواض للسمك")
+        self.assertIn("لا توجد أصناف مطابقة داخل هذا النطاق", empty_scoped)
+        for outside in (
+            "دراي قطط",
+            "رمل قطط",
+            "بادجي أزرق",
+            "دراي شامبو",
+        ):
+            self.assertNotIn(outside, empty_scoped)
+
+        # غياب نوع حيوان لسؤال الطعام: تعليمات بالسؤال أولاً دون عرض أصناف.
+        clarify_text = sc.build_prompt_inventory_text(items, "هل يوجد دراي؟")
+        self.assertIn("نوع الحيوان غير محدد", clarify_text)
+        self.assertIn("اسأله أولاً عن نوع الحيوان", clarify_text)
+        self.assertNotIn("دراي قطط", clarify_text)
+        self.assertNotIn("دراي كلاب", clarify_text)
+
+        # المتابعة من السجل تحترم نوع الحيوان.
+        follow_text = sc.build_prompt_inventory_text(
+            items,
+            "بكام الدراي؟",
+            history=[
+                {"role": "user", "content": "عندكم طعام للقطط الصغيرة؟"},
+                {"role": "assistant", "content": "متوفر دراي قطط."},
+            ],
+        )
+        self.assertIn("نطاق الطلب: طعام جاف للقطط", follow_text)
+        self.assertIn("دراي قطط", follow_text)
+        self.assertNotIn("دراي كلاب", follow_text)
+        self.assertNotIn("دراي شامبو", follow_text)
+
+        # الحد الأقصى للأحرف يظل محترماً في النسخة المقيّدة.
+        big_scoped = items + [
+            make_item(
+                f"حوض سمك إضافي {i}",
+                "لوازم أسماك الزينة والمعدات",
+                200 + i,
+                notes="وصف طويل " * 10,
+            )
+            for i in range(80)
+        ]
+        scoped_small = sc.build_prompt_inventory_text(
+            big_scoped, "أحواض للسمك", max_chars=600
+        )
+        self.assertLessEqual(len(scoped_small), 600)
+
+        # الكتالوج العام يظل شاملاً للأسئلة العامة.
+        general_text = sc.build_prompt_inventory_text(
+            items, "إيه المتوفر اليوم؟"
+        )
+        self.assertIn("بادجي أزرق", general_text)
+        self.assertIn("حوض سمك زجاج 60 سم", general_text)
+        self.assertNotIn("قيد إلزامي", general_text)
+
 
 class ProductImageTests(unittest.TestCase):
     IMAGE_ID = "12345678901234567890123456789012"
@@ -1012,6 +1338,47 @@ class ProductImageTests(unittest.TestCase):
         # غير المتوفر أو بلا صورة لا يُرسل له إرسال صورة
         self.assertEqual(sc.find_matching_inventory_items("عندك كوكتيل؟", items), [])
         self.assertEqual(sc.find_matching_inventory_items("بكام جوبي؟", items), [])
+
+    def test_find_matching_inventory_items_respects_product_scope(self):
+        items = make_scope_items()
+        for it in items:
+            it["image"] = f"https://example.com/{it['product']}.jpg"
+        self.assertEqual(
+            [
+                m["product"]
+                for m in sc.find_matching_inventory_items(
+                    "هل يوجد دراي للقطط؟", items, limit=5
+                )
+            ],
+            ["دراي قطط"],
+        )
+        self.assertEqual(
+            [
+                m["product"]
+                for m in sc.find_matching_inventory_items(
+                    "بكام دراي الشامبو للقطط؟", items, limit=5
+                )
+            ],
+            ["دراي شامبو للقطط"],
+        )
+        self.assertEqual(
+            [
+                m["product"]
+                for m in sc.find_matching_inventory_items(
+                    "عندك ديكور للحوض؟", items, limit=5
+                )
+            ],
+            ["ديكور للحوض"],
+        )
+        self.assertEqual(
+            [
+                m["product"]
+                for m in sc.find_matching_inventory_items(
+                    "عندك حوض سمك؟", items, limit=5
+                )
+            ],
+            ["حوض سمك زجاج 60 سم"],
+        )
 
     def test_image_request_detection_and_follow_up_resolution(self):
         items = self._image_items()
@@ -1853,6 +2220,88 @@ class BotFallbackTests(unittest.TestCase):
         self.assertNotIn(secret, output.getvalue())
 
 
+class ScopedEntrypointGuardTests(unittest.TestCase):
+    def test_vercel_direct_guard_and_fallback_are_scoped(self):
+        idx = _load_entrypoint("test_vercel_scoped_mod", "bot/api/index.py")
+        items = make_scope_items()
+
+        reply = idx.get_direct_guard_reply("هل يوجد دراي للقطط؟", items)
+        self.assertIn("دراي قطط", reply)
+        self.assertNotIn("دراي شامبو", reply)
+        self.assertNotIn("دراي كلاب", reply)
+
+        tanks = idx.get_direct_guard_reply("أحواض للسمك", items)
+        self.assertIn("حوض سمك زجاج 60 سم", tanks)
+        self.assertNotIn("ديكور للحوض", tanks)
+        self.assertNotIn("جرش أحواض", tanks)
+
+        self.assertIn(
+            "ديكور للحوض",
+            idx.get_direct_guard_reply("ديكور للحوض", items),
+        )
+        self.assertIn(
+            "دراي شامبو للقطط",
+            idx.get_direct_guard_reply("بكام دراي الشامبو للقطط؟", items),
+        )
+
+        with mock.patch.object(
+            idx, "refresh_inventory_cache", lambda *a, **k: None
+        ), mock.patch.dict(
+            idx.INVENTORY_CACHE, {"items": items, "updated_at": 0}, clear=False
+        ):
+            fallback = idx.search_catalog_fallback("أحواض للسمك", history=[])
+            self.assertIn("حوض سمك زجاج 60 سم", fallback)
+            self.assertNotIn("ديكور للحوض", fallback)
+            self.assertNotIn("جرش أحواض", fallback)
+
+            # حتى لو تعطل الرد المباشر، يظل البحث الاحتياطي مقيّداً بالنطاق.
+            with mock.patch.object(
+                idx, "get_direct_guard_reply", return_value=None
+            ):
+                scoped_fallback = idx.search_catalog_fallback(
+                    "بكام دراي الشامبو للقطط؟", history=[]
+                )
+                self.assertIn("دراي شامبو للقطط", scoped_fallback)
+                self.assertNotIn("دراي قطط", scoped_fallback)
+                self.assertNotIn("دراي كلاب", scoped_fallback)
+
+    def test_whatsapp_direct_guard_is_scoped(self):
+        wb = _load_entrypoint("test_whatsapp_scoped_mod", "whatsapp_bot.py")
+        items = make_scope_items()
+        history = [
+            {"role": "user", "content": "عندكم طعام للقطط الصغيرة؟"},
+            {"role": "assistant", "content": "متوفر دراي قطط."},
+        ]
+        with mock.patch.object(
+            wb, "get_inventory_snapshot", lambda *a, **k: (items, None)
+        ):
+            dry = wb._get_direct_guard_reply(
+                "هل يوجد دراي للقطط؟", None
+            )
+            self.assertIn("دراي قطط", dry)
+            self.assertNotIn("دراي شامبو", dry)
+            self.assertNotIn("دراي كلاب", dry)
+
+            follow = wb._get_direct_guard_reply(
+                "بكام الدراي؟", None, history=history
+            )
+            self.assertIn("دراي قطط", follow)
+            self.assertNotIn("دراي كلاب", follow)
+
+            decor = wb._get_direct_guard_reply("ديكور للحوض", None)
+            self.assertIn("ديكور للحوض", decor)
+            self.assertNotIn("حوض سمك", decor)
+
+            gravel = wb._get_direct_guard_reply("جرش أحواض", None)
+            self.assertIn("جرش أحواض", gravel)
+            self.assertNotIn("حوض سمك", gravel)
+
+            # الصور لا تُقاطع حراس الردود المباشرة (img_bytes غير فارغ).
+            self.assertIsNone(
+                wb._get_direct_guard_reply("ديكور للحوض", b"img")
+            )
+
+
 class EntryPointSmokeTests(unittest.TestCase):
     def test_entrypoints_compile(self):
         paths = [
@@ -1860,6 +2309,7 @@ class EntryPointSmokeTests(unittest.TestCase):
             ROOT / "whatsapp_bot.py",
             ROOT / "bot" / "api" / "index.py",
             BOT_DIR / "shared_core.py",
+            BOT_DIR / "catalog_scope.py",
             BOT_DIR / "knowledge_engine.py",
             BOT_DIR / "assistant_policy.py",
             BOT_DIR / "conversation_store.py",
@@ -1878,6 +2328,7 @@ class EntryPointSmokeTests(unittest.TestCase):
             "sanitize_reply_prices",
             "_render_used_sources",
             'channel="app"',
+            "build_scoped_catalog_reply",
         ):
             self.assertIn(needle, app_src)
 
@@ -1891,6 +2342,7 @@ class EntryPointSmokeTests(unittest.TestCase):
                 "make_chat_key",
                 "build_live_bird_reply",
                 "build_no_sale_animal_reply",
+                "build_scoped_catalog_reply",
                 "get_conversation_store().ping()",
             ):
                 self.assertIn(needle, src, f"{rel}: {needle}")

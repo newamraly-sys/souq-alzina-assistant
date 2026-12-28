@@ -27,6 +27,7 @@ from shared_core import (  # noqa: E402
     build_live_fish_reply,
     build_no_sale_animal_reply,
     build_prompt_inventory_text,
+    build_scoped_catalog_reply,
     classify_question,
     format_inventory_text,
     format_price,
@@ -210,7 +211,8 @@ def _sanitize_model_reply(reply_text):
 
 
 def _get_direct_guard_reply(prompt, img_bytes, history=None):
-    """ردود مباشرة مدققة من الشيت (أسماك/طيور حية، طعام، حيوانات غير المباعة حية)."""
+    """ردود مباشرة مدققة من الشيت (أسماك/طيور حية، طعام، حيوانات غير المباعة حية،
+    والردود المحددة النطاق للتوفر/السعر مثل «أحواض للسمك» و«ديكور للحوض»)."""
     if img_bytes or not prompt:
         return None
     items, _ = get_inventory_snapshot()
@@ -222,6 +224,11 @@ def _get_direct_guard_reply(prompt, img_bytes, history=None):
         return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     if is_no_sale_animal_intent(prompt):
         return build_no_sale_animal_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
+    scoped_reply = build_scoped_catalog_reply(
+        items, MAIN_SHOP_WHATSAPP, prompt, history=history
+    )
+    if scoped_reply:
+        return scoped_reply
     return None
 
 

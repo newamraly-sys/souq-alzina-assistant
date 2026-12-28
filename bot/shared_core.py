@@ -897,17 +897,59 @@ def collect_live_fish(items):
     return [it for it in (items or []) if is_live_fish_item(it)]
 
 
+def _catalog_scope_module():
+    """استيراد وحدة فهم نطاق الكتالوج محلياً لتفادي الاستيراد الدائري."""
+    import catalog_scope
+    return catalog_scope
+
+
+def resolve_catalog_scope(query, history=None):
+    """فهم نطاق طلب العميل (نوع المنتج + نوع الحيوان + نوع الطلب)."""
+    try:
+        return _catalog_scope_module().resolve_catalog_query(
+            query, history=history
+        )
+    except Exception:
+        return None
+
+
+def describe_catalog_scope(scope):
+    """وصف عربي مختصر لنطاق الطلب."""
+    if scope is None:
+        return "غير محدد"
+    try:
+        return _catalog_scope_module().describe_scope_ar(scope)
+    except Exception:
+        return "غير محدد"
+
+
+def select_items_for_scope(items, scope, query=""):
+    """اختيار الأصناف الداخلة في النطاق المحدد فقط."""
+    if scope is None or not getattr(scope, "facets", None):
+        return []
+    try:
+        return _catalog_scope_module().select_items_for_scope(
+            items, scope, query
+        )
+    except Exception:
+        return []
+
+
 def is_food_item(item):
-    """هل السجل صنف طعام (سواء كان قسمه «طعام» أو قديماً مثل «قطط»)؟"""
+    """هل السجل صنف طعام حسب تصنيف نوع المنتج (وليس تشابه الكلمة فقط)؟"""
     if not isinstance(item, dict):
         return False
-    if is_food_category(item.get("category", "")):
-        return True
-    text = " ".join(
-        str(item.get(key) or "")
-        for key in ("product", "aliases", "notes")
-    )
-    return bool(_food_text_terms(text))
+    try:
+        profile = _catalog_scope_module().get_item_profile(item)
+        return bool(profile.is_food)
+    except Exception:
+        if is_food_category(item.get("category", "")):
+            return True
+        text = " ".join(
+            str(item.get(key) or "")
+            for key in ("product", "aliases", "notes")
+        )
+        return bool(_food_text_terms(text))
 
 
 def collect_food_items(items):
@@ -1250,10 +1292,10 @@ _FOOD_QUERY_TERM_FORMS = frozenset(
 _FOOD_AVAILABILITY_TERMS = tuple(
     normalize_arabic(term)
     for term in (
-        "عندكم", "عندك", "فيه", "بكام", "بكم", "سعر", "اسعار",
-        "متوفر", "متاحة", "متاح", "موجود", "عايز", "عايزه",
-        "اريد", "اشتري", "للبيع", "تبيع", "انواع", "قائمه", "قائمة",
-        "نوع", "اصناف", "منتجات",
+        "عندكم", "عندك", "فيه", "يوجد", "هل يوجد", "بكام", "بكم", "سعر",
+        "اسعار", "متوفر", "متوفرين", "متاحة", "متاح", "موجود", "موجوده",
+        "عايز", "عايزه", "اريد", "اشتري", "للبيع", "تبيع", "انواع",
+        "قائمه", "قائمة", "نوع", "اصناف", "منتجات",
     )
 )
 
@@ -1439,9 +1481,22 @@ def item_animal_types(item):
 
 
 def is_food_query_intent(text):
-    """هل الرسالة استفسار عن توفر/سعر طعام (وليس سؤال رعاية أو مرض)؟"""
+    """هل الرسالة استفسار عن توفر/سعر طعام (وليس رعاية أو منتج عناية)؟"""
     norm = normalize_arabic(text or "")
-    if not norm or not _food_text_terms(norm):
+    if not norm:
+        return False
+
+    scope = resolve_catalog_scope(text)
+    if scope is not None:
+        if scope.is_advice:
+            return False
+        if scope.facets:
+            # الطلبات المختلطة (مثل طعام + رمل) تُترك للنموذج/الرد المنسق.
+            if scope.is_mixed:
+                return False
+            # «دراي شامبو» = عناية ونظافة وليس طعاماً، و«دراي» وحدها = طعام جاف.
+            return bool(scope.food_only)
+    if not _food_text_terms(norm):
         return False
 
     # الطلبات المختلطة (مثل طعام + رمل) تُترك للنموذج ليجيب عن كل الأصناف.
@@ -1488,16 +1543,56 @@ def _food_item_direct_match(item, query_norm):
 
 
 def select_food_items_for_query(items, query, history=None):
-    """اختيار أصناف الطعام التي تطابق نوع الحيوان المذكور في السؤال فقط.
+    """اختيار أصناف الطعام التي تطابق النطاق ونوع الحيوان المذكور فقط.
 
-    إذا لم يذكر العميل نوع الحيوان في رسالته الحالية يُستنتج من أحدث رسالة
-    للعميل في سجل المحادثة (متابعة مثل «بكام الدراي؟» بعد الحديث عن القطط).
+    يعتمد على تصنيف الصنف الصحيح (طعام/جاف) لا على اشتراك كلمة «دراي»،
+    ويستنتج نوع الحيوان من سجل المحادثة في المتابعة مثل «بكام الدراي؟».
     """
     available_food = collect_food_items(items)
     query_norm = normalize_arabic(query or "")
     targets = detect_animal_types(query)
     if not targets:
         targets = _history_animal_types(history)
+
+    scope = resolve_catalog_scope(query, history=history)
+    if scope is not None and scope.facets:
+        if scope.animals:
+            targets = set(scope.animals)
+        food_facets = [
+            facet
+            for facet in scope.facets
+            if facet.kind in ("food", "dry_food")
+        ]
+        if not targets:
+            direct = [
+                it
+                for it in available_food
+                if _food_item_direct_match(it, query_norm)
+            ]
+            return direct, set()
+        if not food_facets:
+            return [], set(targets)
+        try:
+            cs = _catalog_scope_module()
+            facets = tuple(
+                cs.CatalogFacet(
+                    kind=facet.kind,
+                    animals=facet.animals or frozenset(targets),
+                )
+                for facet in food_facets
+            )
+            scoped = cs.CatalogScope(
+                query=scope.query,
+                facets=facets,
+                animals=frozenset(targets),
+            )
+            matches = cs.select_items_for_scope(
+                available_food, scoped, query
+            )
+            return matches, set(targets)
+        except Exception:
+            pass
+
     if not targets:
         direct = [
             it
@@ -1572,6 +1667,88 @@ def build_food_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query="", history=No
         lines.append(
             f"▫️ *{it.get('product', '')}* — السعر: *{format_item_price(it)}* "
             f"— الحالة: *{it.get('status') or 'متوفر'}*"
+        )
+    lines.append(f"\nللحجز والاستفسار المباشر:\n{link}")
+    return "\n".join(lines)
+
+
+def build_scoped_catalog_reply(
+    items,
+    shop_url=DEFAULT_SHOP_WHATSAPP,
+    query="",
+    history=None,
+):
+    """رد مباشر موثق من الشيت لسؤال توفر/سعر/قائمة محدد النطاق.
+
+    يعيد None للأسئلة الاستشارية أو العامة أو التي لا تحمل نطاق منتج واضحاً
+    حتى تذهب للنموذج مع نسخة المخزون المقيّدة بالنطاق.
+    """
+    if not query:
+        return None
+    scope = resolve_catalog_scope(query, history=history)
+    if scope is None:
+        return None
+    if (
+        not scope.facets
+        or scope.is_advice
+        or scope.general_catalog
+        or not scope.is_catalog_question
+    ):
+        return None
+
+    items = items or []
+    link = _shop_whatsapp_link(shop_url)
+    prefix = _welcome_prefix(history, "🐠")
+    scope_label = describe_catalog_scope(scope)
+
+    if scope.needs_animal_clarification:
+        return (
+            f"{prefix}لأي حيوان تبحث عن {scope_label}؟ "
+            "(الأسماك، القطط، الكلاب، الطيور...)\n"
+            "اكتب نوع الحيوان وسأعرض لك الأصناف المخصصة له فقط."
+        )
+
+    if not items:
+        return (
+            f"{prefix}قائمة المخزون والأسعار غير متاحة الآن للتأكد من "
+            f"«{scope_label}».\n"
+            "يمكنك التواصل مع الإدارة مباشرة:\n"
+            f"{link}"
+        )
+
+    selected = select_items_for_scope(items, scope, query)
+    if not selected:
+        return (
+            f"{prefix}لا توجد أصناف مسجلة مطابقة لطلبك ({scope_label}) "
+            "في قائمة المخزون الحالية.\n"
+            "يمكنك التواصل مع الإدارة للتأكد من المتوفر أو طلب الصنف:\n"
+            f"{link}"
+        )
+
+    available = [it for it in selected if it.get("available")]
+    if available:
+        lines = [
+            f"{prefix}الأصناف المطابقة لطلبك ({scope_label}) من قائمة المخزون:"
+        ]
+    else:
+        lines = [
+            f"{prefix}الأصناف المسجلة لطلبك ({scope_label}) غير متوفرة حالياً:"
+        ]
+
+    shown = selected[:15]
+    for it in shown:
+        status = str(
+            it.get("status")
+            or ("متوفر" if it.get("available") else "غير متوفر")
+        ).strip()
+        lines.append(
+            f"▫️ *{it.get('product', '')}* — السعر: *{format_item_price(it)}* "
+            f"— الحالة: *{status}*"
+        )
+    if len(selected) > len(shown):
+        lines.append(
+            f"… و{len(selected) - len(shown)} صنف آخر داخل نفس النطاق "
+            "(تواصل مع الإدارة للتفاصيل)."
         )
     lines.append(f"\nللحجز والاستفسار المباشر:\n{link}")
     return "\n".join(lines)
@@ -1783,6 +1960,10 @@ def is_no_sale_animal_intent(text):
     if not types:
         return False
     if is_food_query_intent(text):
+        return False
+    # سؤال عن منتج محدد (شامبو/قفص/رمل...) ليس سؤال بيع حيوان حي.
+    scope = resolve_catalog_scope(text)
+    if scope is not None and scope.facets:
         return False
     forms = _arabic_token_forms(norm)
     if not (forms & _NO_SALE_ANIMAL_CUE_FORMS):
@@ -2095,10 +2276,23 @@ def find_matching_inventory_items(query, items, limit=1, only_available=True):
         for tok in q_norm.split()
         if len(tok) >= 2 and tok not in _IMAGE_MATCH_IGNORED_WORDS
     ]
+    scope = resolve_catalog_scope(query)
+    scope_allowed_ids = None
+    if (
+        scope is not None
+        and scope.facets
+        and not scope.is_advice
+        and not scope.general_catalog
+    ):
+        scope_allowed_ids = {
+            id(it) for it in select_items_for_scope(items, scope, query)
+        }
     scored = []
 
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
+            continue
+        if scope_allowed_ids is not None and id(item) not in scope_allowed_ids:
             continue
         product = str(item.get("product") or "").strip()
         if not product:
@@ -2911,11 +3105,114 @@ def _inventory_fill_rank(index, item):
     return (available_rank, category_rank, index)
 
 
+def _truncate_prompt_text(text, max_chars):
+    if len(text) > max_chars:
+        return text[: max_chars - 1].rstrip() + "…"
+    return text
+
+
+def _build_scoped_prompt_inventory_text(valid_items, scope, query, max_chars):
+    """نسخة المخزون لسؤال محدد النطاق: لا تُملأ من خارج النطاق إطلاقاً."""
+    total = len(valid_items)
+    label = describe_catalog_scope(scope)
+
+    if scope.needs_animal_clarification:
+        result = (
+            f"نطاق الطلب: {label} — نوع الحيوان غير محدد.\n"
+            f"إجمالي الأصناف المسجلة: {total} — المعروض في النسخة المرشّحة: 0.\n"
+            "[تعليمات إلزامية: لم يحدد العميل نوع الحيوان المرتبط بالطلب. "
+            "اسأله أولاً عن نوع الحيوان (الأسماك، القطط، الكلاب، الطيور...) "
+            "قبل عرض أي أصناف، ولا تذكر أصناف نوع معين قبل أن يحدده.]"
+        )
+        return _truncate_prompt_text(result, max_chars)
+
+    items_only = [item for _idx, item in valid_items]
+    scoped_objs = select_items_for_scope(items_only, scope, query)
+    idx_by_id = {id(item): idx for idx, item in valid_items}
+    scoped_pairs = []
+    seen_idx = set()
+    for item in scoped_objs:
+        idx = idx_by_id.get(id(item))
+        if idx is None or idx in seen_idx:
+            continue
+        seen_idx.add(idx)
+        scoped_pairs.append((idx, item))
+
+    scope_line = f"نطاق الطلب: {label} — قيد إلزامي."
+    if not scoped_pairs:
+        result = (
+            f"نطاق الطلب: {label} — قيد إلزامي.\n"
+            f"إجمالي الأصناف المسجلة: {total} — لا توجد أصناف مطابقة داخل هذا النطاق.\n"
+            f"[تعليمات إلزامية: لا تعرض أي صنف من خارج نطاق «{label}» ولو اشترك "
+            "في كلمة مع الطلب، وقل للعميل بوضوح إنه لا يوجد صنف مسجل مطابق "
+            "لهذا النطاق في قائمة المخزون الحالية.]"
+        )
+        return _truncate_prompt_text(result, max_chars)
+
+    notice = (
+        f"[قيد إلزامي: اعرض فقط الأصناف المذكورة في القائمة داخل نطاق «{label}» "
+        "ولا تذكر أي صنف من خارج هذا النطاق ولو اشترك في كلمة مع الطلب. "
+        "الأصناف غير المتوفرة داخل النطاق مذكورة بحالتها ولا تُستبدل "
+        "بأصناف من أقسام أخرى.]"
+    )
+    summary_reserve = 100
+    notice_reserve = len(notice) + 4
+    scope_reserve = len(scope_line) + 2
+    content_limit = max(
+        120, max_chars - summary_reserve - notice_reserve - scope_reserve
+    )
+    lines = []
+    used_chars = 0
+    included = set()
+
+    def _try_add(idx, item, compact=False):
+        nonlocal used_chars
+        line = _inventory_prompt_line(item, compact=compact)
+        additional = len(line) + (1 if lines else 0)
+        if used_chars + additional > content_limit:
+            return False
+        lines.append(line)
+        used_chars += additional
+        included.add(idx)
+        return True
+
+    # كل الأصناف داخل النطاق (بما فيها غير المتوفرة) وبالترتيب الأكثر صلة.
+    for idx, item in scoped_pairs:
+        _try_add(idx, item, compact=False)
+    for idx, item in scoped_pairs:
+        if idx in included:
+            continue
+        if not _try_add(idx, item, compact=True):
+            break
+    if not lines:
+        first_idx, first_item = scoped_pairs[0]
+        first_line = _inventory_prompt_line(first_item, compact=True)
+        lines = [first_line[:content_limit]]
+        included.add(first_idx)
+
+    summary = (
+        f"إجمالي الأصناف المسجلة: {total} — داخل النطاق: {len(scoped_pairs)} "
+        f"— المعروض في النسخة المرشّحة: {len(included)}."
+    )
+    result = (
+        summary
+        + "\n"
+        + scope_line
+        + "\n"
+        + notice
+        + "\n"
+        + "\n".join(lines)
+    )
+    return _truncate_prompt_text(result, max_chars)
+
+
 def build_prompt_inventory_text(items, query="", history=None, max_chars=INVENTORY_PROMPT_MAX_CHARS):
     """بناء نسخة مرشّحة ومحدودة من المخزون لموجّه النموذج.
 
-    - تُرتَّب الأصناف الأكثر صلة بالسؤال وسياقه أولاً (مع الاحتفاظ بالأسعار والحالة).
-    - يُملأ باقي الحد المتاح بأصناف أخرى مختصرة حتى يعرف النموذج اتساع القائمة.
+    - عند وجود نطاق طلب محدد (قسم/نوع منتج/نوع حيوان) تُعرض أصنافه فقط
+      ولا تُملأ المساحة الفارغة بأصناف من خارجه، وتبقى غير المتوفرة ظاهرة.
+    - للأسئلة العامة: تُرتَّب الأصناف الأكثر صلة بالسؤال وسياقه أولاً،
+      ويُملأ باقي الحد المتاح بأصناف أخرى مختصرة حتى يعرف النموذج اتساع القائمة.
     - يبقى المخزون الكامل متاحاً للحراس وتبويب «المتوفر اليوم» في التطبيق.
     """
     if not items:
@@ -2935,6 +3232,17 @@ def build_prompt_inventory_text(items, query="", history=None, max_chars=INVENTO
             valid_items.append((idx, it))
     if not valid_items:
         return "لا توجد منتجات صالحة للعرض حالياً."
+
+    scope = resolve_catalog_scope(query or "", history=history)
+    if (
+        scope is not None
+        and scope.facets
+        and not scope.is_advice
+        and not scope.general_catalog
+    ):
+        return _build_scoped_prompt_inventory_text(
+            valid_items, scope, query or "", max_chars
+        )
 
     query_norm = normalize_arabic(query or "")
     query_forms = _inventory_query_forms(query or "")

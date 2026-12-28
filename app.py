@@ -37,6 +37,7 @@ from shared_core import (  # noqa: E402
     build_live_fish_reply,
     build_no_sale_animal_reply,
     build_prompt_inventory_text,
+    build_scoped_catalog_reply,
     classify_question,
     format_price,
     format_product_image_caption,
@@ -1386,6 +1387,13 @@ if prompt:
                 )
             elif is_no_sale_animal_intent(prompt):
                 guard_reply = build_no_sale_animal_reply(
+                    inventory_items,
+                    WHATSAPP_NUMBER,
+                    prompt,
+                    history=history_for_retrieval,
+                )
+            else:
+                guard_reply = build_scoped_catalog_reply(
                     inventory_items,
                     WHATSAPP_NUMBER,
                     prompt,
