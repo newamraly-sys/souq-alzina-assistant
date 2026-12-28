@@ -27,6 +27,7 @@ import assistant_policy as ap  # noqa: E402
 import catalog_scope as cscope  # noqa: E402
 import conversation_store as cs  # noqa: E402
 import knowledge_engine as ke  # noqa: E402
+import setup_builder as sb  # noqa: E402
 import shared_core as sc  # noqa: E402
 
 
@@ -94,6 +95,46 @@ def make_scope_items():
         make_item("رمل قطط", "رمل قطط", 70),
         make_item("بادجي أزرق", "طيور زينة حية", 150),
     ]
+
+
+def make_setup_items():
+    """مخزون محاكٍ لأصناف قسم الأسماك يشمل أنواعاً جديدة وأصنافاً غامضة."""
+    aquarium = "لوازم أسماك الزينة والمعدات"
+    live = "أسماك وكائنات حية"
+    items = [
+        make_item(
+            "حوض سمك زجاج 40 سم",
+            aquarium,
+            450,
+            specs="40×25×30 سم",
+        ),
+        make_item(
+            "حوض سمك زجاج 60 سم",
+            aquarium,
+            900,
+            specs="60×30×40 سم",
+        ),
+        make_item("فلتر داخلي هادئ 300 لتر/ساعة", aquarium, 180),
+        make_item("فلتر خارجي كانستر قوي 600 لتر", aquarium, 420),
+        make_item("سخان غاطس 50 واط", aquarium, 150),
+        make_item("سخان غاطس 75 وات", aquarium, 220),
+        make_item("حصوة طبيعي سمسمة لزراعة الحوض", aquarium, 60),
+        make_item(
+            "مزيل كلور ومعالج مياه أحواض السمك شيلد 125 ملم",
+            aquarium,
+            70,
+        ),
+        make_item("طعام أسماك جوبي ألوان", "طعام", 50, notes="للأسماك"),
+        make_item("دراي قطط", "طعام", 120, aliases="طعام قطط", notes="للقطط"),
+        make_item("جوبي أصفر", live, 25),
+        make_item("فايتر أزرق", live, 35, aliases="بيتا"),
+        make_item("ديكور سفينة للحوض", aquarium, 90),
+        make_item("منتج جديد غامض", aquarium, 40),
+        make_item("شامبو قطط", "العناية والنظافة", 80),
+    ]
+    for idx, item in enumerate(items):
+        item["id"] = f"setup_item_{idx}"
+    return items
 
 
 class KnowledgeEngineTests(unittest.TestCase):
@@ -2357,6 +2398,384 @@ class ScopedEntrypointGuardTests(unittest.TestCase):
             )
 
 
+class SetupBuilderTests(unittest.TestCase):
+    def test_parse_setup_request_and_does_not_hijack_regular_queries(self):
+        req = sb.parse_setup_request(
+            "عايز تجهيزة حوض للجوبي في حدود 1500 جنيه"
+        )
+        self.assertIsNotNone(req)
+        self.assertEqual(req.fish_key, "guppy")
+        self.assertEqual(req.budget, 1500.0)
+        self.assertFalse(req.needs_more_info)
+
+        betta = sb.parse_setup_request("حوض كامل للفيتا بميزانية 800")
+        self.assertIsNotNone(betta)
+        self.assertEqual(betta.fish_key, "betta")
+        self.assertEqual(betta.budget, 800.0)
+
+        sized = sb.parse_setup_request("جهز لي حوض 60 سم")
+        self.assertIsNotNone(sized)
+        self.assertEqual(sized.tank_length_cm, 60)
+        self.assertIsNone(sized.budget)
+
+        general = sb.parse_setup_request("حوض كامل للسمك")
+        self.assertIsNotNone(general)
+        self.assertEqual(general.fish_key, "general")
+        self.assertTrue(general.needs_more_info)
+
+        for query in (
+            "بكام حوض سمك كامل؟",
+            "بكام حوض سمك؟",
+            "أحواض للسمك",
+            "عايز حوض للجوبي",
+            "عندكم حوض للجوبي؟",
+            "عايز تجهيزة قطة",
+            "بكام الفلتر؟",
+        ):
+            with self.subTest(query=query):
+                self.assertIsNone(sb.parse_setup_request(query))
+
+        items = make_setup_items()
+        self.assertIsNone(
+            sc.build_setup_guard_reply(
+                items, "201063512728", "أحواض للسمك"
+            )
+        )
+        regular_tanks = sc.build_scoped_catalog_reply(
+            items, "201063512728", "أحواض للسمك"
+        )
+        self.assertIn("حوض سمك زجاج 40 سم", regular_tanks)
+        self.assertNotIn("تجهيزة مقترحة", regular_tanks)
+        self.assertNotIn("ديكور سفينة", regular_tanks)
+
+    def test_plan_respects_budget_roles_and_fish_rules(self):
+        items = make_setup_items()
+
+        guppy = sb.build_setup_plan(
+            items, "عايز تجهيزة حوض للجوبي في حدود 1500 جنيه"
+        )
+        self.assertIsNotNone(guppy)
+        self.assertEqual(
+            set(guppy.selected),
+            {"tank", "filter", "heater", "substrate", "conditioner", "food"},
+        )
+        self.assertLessEqual(guppy.total, 1500)
+        self.assertEqual(guppy.missing_roles, [])
+        self.assertEqual(guppy.selected["tank"]["product"], "حوض سمك زجاج 40 سم")
+        self.assertIn("السخان", sc.build_setup_guard_reply(
+            items, "201063512728", "عايز تجهيزة حوض للجوبي في حدود 1500 جنيه"
+        ))
+
+        betta = sb.build_setup_plan(
+            items, "حوض كامل للفيتا بميزانية 1500"
+        )
+        self.assertIsNotNone(betta)
+        self.assertIn("heater", betta.selected)
+        # الفيتا تفضّل الفلتر الهادئ على الكانستر القوي.
+        self.assertEqual(
+            betta.selected["filter"]["product"],
+            "فلتر داخلي هادئ 300 لتر/ساعة",
+        )
+        self.assertLessEqual(betta.total, 1500)
+
+        goldfish = sb.build_setup_plan(
+            items, "حوض كامل للجولدن فيش بميزانية 2000"
+        )
+        self.assertIsNotNone(goldfish)
+        self.assertNotIn("heater", goldfish.selected)
+        self.assertNotIn("heater", goldfish.missing_roles)
+        self.assertEqual(
+            goldfish.selected["tank"]["product"], "حوض سمك زجاج 60 سم"
+        )
+        self.assertLessEqual(goldfish.total, 2000)
+        self.assertTrue(
+            any("مياه باردة" in note for note in goldfish.notes),
+            goldfish.notes,
+        )
+
+    def test_over_budget_missing_roles_and_unknown_defaults(self):
+        items = make_setup_items()
+        betta = sb.build_setup_plan(
+            items, "حوض كامل للفيتا بميزانية 500"
+        )
+        self.assertIsNotNone(betta)
+        self.assertEqual(betta.missing_roles, [])
+        expected_min = sum(
+            sb._item_price(it) for it in betta.selected.values()
+        )
+        self.assertEqual(betta.total, expected_min)
+        self.assertGreater(betta.total, 500)
+        self.assertAlmostEqual(betta.over_budget_by, betta.total - 500)
+        reply = sb.format_setup_reply(betta, shop_url="0100000000")
+        self.assertIn("أعلى من الميزانية", reply)
+        self.assertIn(str(int(betta.total)), reply)
+
+        no_filter_items = [
+            it for it in items if not it["product"].startswith("فلتر")
+        ]
+        missing = sb.build_setup_plan(
+            no_filter_items, "حوض كامل للجوبي بميزانية 1500"
+        )
+        self.assertIn("filter", missing.missing_roles)
+        self.assertNotIn("filter", missing.selected)
+        missing_reply = sb.format_setup_reply(missing, shop_url="0100000000")
+        self.assertIn("غير متوفر حالياً من الأساسيات", missing_reply)
+        self.assertIn("الفلتر", missing_reply)
+
+        general_needs = sb.build_setup_plan(items, "حوض كامل للسمك")
+        self.assertTrue(general_needs.needs_more_info)
+        ask_reply = sb.format_setup_reply(
+            general_needs, shop_url="0100000000"
+        )
+        self.assertIn("نوع السمك", ask_reply)
+        self.assertIn("الميزانية", ask_reply)
+        self.assertIn("حوض كامل للجوبي", ask_reply)
+        self.assertNotIn("الإجمالي", ask_reply)
+
+        general = sb.build_setup_plan(
+            items, "حوض كامل للسمك بميزانية 800"
+        )
+        self.assertFalse(general.needs_more_info)
+        self.assertIn("tank", general.selected)
+        self.assertTrue(general.notes)
+        self.assertTrue(
+            any("استوائي" in note for note in general.notes), general.notes
+        )
+
+    def test_followup_from_history_and_no_hijack_of_lookup_question(self):
+        history = [
+            {"role": "user", "content": "عايز تجهيزة حوض"},
+            {
+                "role": "assistant",
+                "content": "حدد نوع السمك والميزانية أو مقاس الحوض.",
+            },
+        ]
+        follow = sb.parse_setup_request("طيب في حدود 1000", history=history)
+        self.assertIsNotNone(follow)
+        self.assertTrue(follow.inherited_from_history)
+        self.assertEqual(follow.budget, 1000.0)
+        self.assertFalse(follow.needs_more_info)
+
+        bare = sb.parse_setup_request("طيب 1000", history=history)
+        self.assertIsNotNone(bare)
+        self.assertEqual(bare.budget, 1000.0)
+
+        plan = sb.build_setup_plan(
+            make_setup_items(), "طيب في حدود 1000", history=history
+        )
+        self.assertIsNotNone(plan)
+        self.assertIn("tank", plan.selected)
+        self.assertIn("filter", plan.selected)
+
+        for query in ("بكام حوض سمك كامل؟", "عندكم حوض للجوبي؟", "بكام الفلتر؟"):
+            with self.subTest(query=query):
+                self.assertIsNone(
+                    sb.parse_setup_request(query, history=history)
+                )
+
+        fish_history = history + [
+            {"role": "user", "content": "طيب للجوبي 60 سم"},
+            {"role": "assistant", "content": "تمام."},
+        ]
+        fish_follow = sb.parse_setup_request(
+            "طيب للفيتا", history=fish_history
+        )
+        self.assertIsNotNone(fish_follow)
+        self.assertEqual(fish_follow.fish_key, "betta")
+        self.assertEqual(fish_follow.tank_length_cm, 60)
+        self.assertTrue(fish_follow.inherited_from_history)
+
+    def test_live_fish_are_optional_suggestions_and_whatsapp_link(self):
+        items = make_setup_items()
+        items.append(
+            make_item("جوبي أخضر", "أسماك وكائنات حية", 30, available=False)
+        )
+        plan = sb.build_setup_plan(
+            items, "عايز تجهيزة حوض للجوبي في حدود 1500 جنيه"
+        )
+        plan_names = [it["product"] for it in plan.items]
+        self.assertNotIn("جوبي أصفر", plan_names)
+        self.assertNotIn("فايتر أزرق", plan_names)
+        self.assertEqual(
+            [it["product"] for it in plan.fish_suggestions],
+            ["جوبي أصفر"],
+        )
+
+        wa_url = sb.build_setup_whatsapp_url(plan, "201063512728")
+        self.assertTrue(wa_url.startswith("https://wa.me/201063512728?"))
+        from urllib.parse import parse_qs, urlparse, unquote
+
+        parsed = urlparse(wa_url)
+        self.assertEqual(parsed.netloc, "wa.me")
+        self.assertEqual(parsed.path.lstrip("/"), "201063512728")
+        message = parse_qs(parsed.query).get("text", [""])[0]
+        for name in plan_names:
+            self.assertIn(name, message)
+        self.assertIn(str(int(plan.total)), message)
+        self.assertIn("نوع السمك", message)
+        self.assertIn("الجوبي", unquote(message))
+
+    def test_dynamic_new_items_and_unclassified_report(self):
+        items = make_setup_items()
+        # نوع جديد من نفس النوع المعروف (فلتر) يُلتقط تلقائياً دون أسماء ثابتة.
+        without_old_filters = [
+            it
+            for it in items
+            if not it["product"].startswith("فلتر داخلي")
+        ]
+        plan = sb.build_setup_plan(
+            without_old_filters, "حوض كامل للجوبي بميزانية 1500"
+        )
+        self.assertEqual(
+            plan.selected["filter"]["product"],
+            "فلتر خارجي كانستر قوي 600 لتر",
+        )
+        # صنف جديد كلياً في قسم لوازم الأسماك يظهر كخيار إضافي لا يختفي.
+        self.assertIn(
+            "منتج جديد غامض",
+            [it["product"] for it in plan.items],
+        )
+
+        unclassified = sb.find_unclassified_aquarium_items(items)
+        self.assertEqual(unclassified, ["منتج جديد غامض"])
+        report = sc.get_unclassified_aquarium_report(items)
+        self.assertIn("منتج جديد غامض", report)
+        self.assertNotIn("حوض سمك", report)
+        self.assertNotIn("ديكور سفينة", report)
+        self.assertNotIn("شامبو قطط", report)
+
+    def test_entrypoint_setup_guards_diagnostics_and_streamlit_cart(self):
+        items = make_setup_items()
+        query = "عايز تجهيزة حوض للجوبي في حدود 1500 جنيه"
+
+        idx = _load_entrypoint("test_vercel_setup_mod", "bot/api/index.py")
+        reply = idx.get_direct_guard_reply(query, items)
+        self.assertIn("تجهيزة مقترحة لحوض الجوبي", reply)
+        self.assertIn("السخان", reply)
+        self.assertIn("جوبي أصفر", reply)  # اقتراح اختياري
+        self.assertIn("https://wa.me/", reply)
+        budget_check = idx.get_direct_guard_reply("بكام حوض سمك كامل؟", items)
+        self.assertTrue(budget_check)
+        self.assertNotIn("تجهيزة مقترحة", budget_check)
+
+        with mock.patch.object(
+            idx, "SHEET_CSV_URL", "https://example.test/inventory.csv"
+        ), mock.patch.object(
+            idx, "refresh_inventory_cache", lambda *a, **k: None
+        ), mock.patch.object(idx, "groq_client", None), mock.patch.object(
+            idx, "gemini_client", None
+        ), mock.patch.object(
+            idx, "ORDER_WEBHOOK_URL", ""
+        ), mock.patch.dict(
+            idx.INVENTORY_CACHE,
+            {"items": items, "updated_at": 0},
+            clear=False,
+        ):
+            diag = idx.run_self_diagnostics()
+        self.assertIn("منتج جديد غامض", diag)
+
+        wb = _load_entrypoint("test_render_setup_mod", "whatsapp_bot.py")
+        with mock.patch.object(
+            wb, "get_inventory_snapshot", lambda *a, **k: (items, None)
+        ):
+            render_reply = wb._get_direct_guard_reply(query, None)
+            self.assertIn("تجهيزة مقترحة لحوض الجوبي", render_reply)
+            self.assertIn("السخان", render_reply)
+            render_lookup = wb._get_direct_guard_reply(
+                "بكام حوض سمك كامل؟", None
+            )
+            self.assertTrue(render_lookup)
+            self.assertNotIn("تجهيزة مقترحة", render_lookup)
+            self.assertIsNone(wb._get_direct_guard_reply(query, b"img"))
+        with mock.patch.object(
+            wb, "SHEET_CSV_URL", "https://example.test/inventory.csv"
+        ), mock.patch.object(
+            wb, "refresh_inventory_cache", lambda *a, **k: None
+        ), mock.patch.object(
+            wb, "GROQ_API_KEY", ""
+        ), mock.patch.object(
+            wb, "GEMINI_API_KEY", ""
+        ), mock.patch.object(
+            wb, "ORDER_WEBHOOK_URL", ""
+        ), mock.patch.dict(
+            wb.INVENTORY_CACHE,
+            {"items": items, "updated_at": 0},
+            clear=False,
+        ):
+            render_diag = wb.run_self_diagnostics()
+        self.assertIn("منتج جديد غامض", render_diag)
+
+        app_src = (ROOT / "app.py").read_text(encoding="utf-8")
+        for needle in (
+            "build_setup_guard",
+            "setup_item_ids",
+            "➕ أضف التجهيزة إلى السلة",
+            "_add_setup_items_to_cart",
+        ):
+            self.assertIn(needle, app_src)
+
+        # اختبار واجهة Streamlit فعلياً: توليد التجهيزة ثم إضافتها للسلة.
+        from streamlit.testing.v1 import AppTest
+
+        csv_text = (
+            "المنتج,القسم,السعر,التوفر,ملاحظات,مواصفات الغلاف,أسماء بديلة\n"
+            "حوض سمك زجاج 40 سم,لوازم أسماك الزينة والمعدات,450,متوفر,,40×25×30 سم,\n"
+            "فلتر داخلي هادئ,لوازم أسماك الزينة والمعدات,180,متوفر,,,\n"
+            "سخان غاطس 50 واط,لوازم أسماك الزينة والمعدات,150,متوفر,,,\n"
+            "جرش أحواض,لوازم أسماك الزينة والمعدات,60,متوفر,,,\n"
+            "مزيل كلور,لوازم أسماك الزينة والمعدات,70,متوفر,,,\n"
+            "طعام أسماك,طعام,50,متوفر,,للأسماك,\n"
+            "ديكور سفينة,لوازم أسماك الزينة والمعدات,90,متوفر,,,\n"
+            "جوبي أصفر,أسماك وكائنات حية,25,متوفر,,,\n"
+        )
+
+        class _Resp:
+            def __init__(self, body):
+                self.body = body.encode("utf-8")
+
+            def read(self, *args):
+                return self.body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        env = {
+            "GROQ_API_KEY": "",
+            "GEMINI_API_KEY": "",
+            "SHEET_CSV_URL": "https://example.test/sheet-setup-builder.csv",
+            "ORDER_WEBHOOK_URL": "",
+            "UPSTASH_REDIS_REST_URL": "",
+            "UPSTASH_REDIS_REST_TOKEN": "",
+        }
+        with mock.patch.dict(os.environ, env), mock.patch(
+            "urllib.request.urlopen", return_value=_Resp(csv_text)
+        ):
+            at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+            at.run()
+            self.assertFalse([str(e.value) for e in at.exception])
+            at.chat_input[0].set_value(query).run()
+            self.assertFalse([str(e.value) for e in at.exception])
+            assistant = at.session_state.messages[-1]
+            self.assertIn("تجهيزة مقترحة", assistant["content"])
+            setup_ids = assistant.get("setup_item_ids") or []
+            self.assertTrue(setup_ids)
+            # الأسماك الحية لا تُضاف تلقائياً إلى السلة.
+            self.assertNotIn("item_7", setup_ids)
+            setup_btn = next(
+                b
+                for b in at.button
+                if b.label == "➕ أضف التجهيزة إلى السلة"
+            )
+            setup_btn.click().run()
+            self.assertFalse([str(e.value) for e in at.exception])
+            cart = at.session_state.cart
+            for item_id in setup_ids:
+                self.assertGreaterEqual(cart.get(item_id, 0), 1, item_id)
+
+
 class EntryPointSmokeTests(unittest.TestCase):
     def test_entrypoints_compile(self):
         paths = [
@@ -2365,6 +2784,7 @@ class EntryPointSmokeTests(unittest.TestCase):
             ROOT / "bot" / "api" / "index.py",
             BOT_DIR / "shared_core.py",
             BOT_DIR / "catalog_scope.py",
+            BOT_DIR / "setup_builder.py",
             BOT_DIR / "knowledge_engine.py",
             BOT_DIR / "assistant_policy.py",
             BOT_DIR / "conversation_store.py",

@@ -38,6 +38,7 @@ from shared_core import (  # noqa: E402
     build_no_sale_animal_reply,
     build_prompt_inventory_text,
     build_scoped_catalog_reply,
+    build_setup_guard,
     classify_question,
     format_price,
     format_product_image_caption,
@@ -1157,6 +1158,22 @@ with tab_chat:
     if "analyze_image_now" not in st.session_state:
         st.session_state.analyze_image_now = False
 
+    def _add_setup_items_to_cart(item_ids):
+        """إضافة أصناف التجهيزة المختارة إلى سلة الجلسة دون تكرار الكميات."""
+        cart = st.session_state.get("cart")
+        if not isinstance(cart, dict):
+            cart = {}
+        for item_id in item_ids or []:
+            item_id = str(item_id)
+            try:
+                current = int(cart.get(item_id, 0) or 0)
+            except (TypeError, ValueError):
+                current = 0
+            cart[item_id] = max(1, current)
+            # إزالة حالة حقل الكمية القديمة حتى يبدأ من كمية السلة المحدثة.
+            st.session_state.pop(f"qty_{item_id}", None)
+        st.session_state.cart = cart
+
     # === استمرارية اختيارية للمحادثة عبر ?chat= وUpstash (نصوص فقط) ===
     chat_store, chat_key = _init_chat_persistence()
     if chat_store is not None:
@@ -1212,12 +1229,29 @@ with tab_chat:
                     st.rerun()
 
     # === عرض سجل المحادثة ===
+    msg_idx = -1
     for msg in st.session_state.messages:
+        msg_idx += 1
         with st.chat_message(msg["role"]):
             if msg.get("image_bytes"):
                 st.image(msg["image_bytes"], width=240)
 
             st.markdown(msg["content"])
+
+            saved_setup_item_ids = [
+                str(i) for i in (msg.get("setup_item_ids") or []) if i
+            ]
+            if saved_setup_item_ids:
+                if st.button(
+                    "➕ أضف التجهيزة إلى السلة",
+                    key=f"setup_add_cart_{msg_idx}",
+                    use_container_width=True,
+                ):
+                    _add_setup_items_to_cart(saved_setup_item_ids)
+                    st.success(
+                        "✅ تمت إضافة أصناف التجهيزة إلى السلة — "
+                        "راجع تبويب «المتوفر اليوم» لإتمام الطلب."
+                    )
 
             saved_product_images = [
                 url for url in (msg.get("product_images") or []) if url
@@ -1361,8 +1395,10 @@ if prompt:
         )
 
         # حراس الرد المباشر من الشيت قبل استدعاء النموذج:
-        # الأسماك الحية، الطيور الحية، الطعام حسب نوع الحيوان، ثم الحيوانات غير المباعة حية.
+        # الأسماك الحية، الطيور الحية، الطعام حسب نوع الحيوان، الحيوانات غير المباعة حية،
+        # ثم «جهّز لي الحوض»، ثم الردود المحددة النطاق.
         guard_reply = None
+        setup_plan = None
         if not img_bytes:
             if is_live_fish_intent(prompt):
                 guard_reply = build_live_fish_reply(
@@ -1393,12 +1429,19 @@ if prompt:
                     history=history_for_retrieval,
                 )
             else:
-                guard_reply = build_scoped_catalog_reply(
+                guard_reply, setup_plan = build_setup_guard(
                     inventory_items,
                     WHATSAPP_NUMBER,
                     prompt,
                     history=history_for_retrieval,
                 )
+                if not guard_reply:
+                    guard_reply = build_scoped_catalog_reply(
+                        inventory_items,
+                        WHATSAPP_NUMBER,
+                        prompt,
+                        history=history_for_retrieval,
+                    )
 
         system_prompt = build_system_prompt(
             relevant_kb,
@@ -1472,6 +1515,25 @@ if prompt:
             if guard_reply:
                 full_text = guard_reply
                 st.markdown(full_text)
+                setup_item_ids = []
+                if setup_plan is not None:
+                    setup_item_ids = [
+                        str(it.get("id"))
+                        for it in setup_plan.items
+                        if it.get("available") and it.get("id") is not None
+                    ]
+                if setup_item_ids:
+                    setup_message_index = len(st.session_state.messages)
+                    if st.button(
+                        "➕ أضف التجهيزة إلى السلة",
+                        key=f"setup_add_cart_{setup_message_index}",
+                        use_container_width=True,
+                    ):
+                        _add_setup_items_to_cart(setup_item_ids)
+                        st.success(
+                            "✅ تمت إضافة أصناف التجهيزة إلى السلة — "
+                            "راجع تبويب «المتوفر اليوم» لإتمام الطلب."
+                        )
                 _render_assistant_product_image()
                 assistant_sources = [SHOP_CARD_SOURCE, SHEET_SOURCE]
                 _render_used_sources(assistant_sources)
@@ -1482,6 +1544,7 @@ if prompt:
                     "product_image_url": product_image_url,
                     "product_images": displayed_product_image_urls,
                     "product_image_caption": product_image_caption,
+                    "setup_item_ids": setup_item_ids,
                 })
 
             elif not groq_client and not gemini_client:

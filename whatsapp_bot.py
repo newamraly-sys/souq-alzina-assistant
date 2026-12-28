@@ -28,11 +28,13 @@ from shared_core import (  # noqa: E402
     build_no_sale_animal_reply,
     build_prompt_inventory_text,
     build_scoped_catalog_reply,
+    build_setup_guard_reply,
     classify_question,
     format_inventory_text,
     format_price,
     format_product_image_caption,
     get_egypt_today,
+    get_unclassified_aquarium_report,
     is_food_query_intent,
     is_live_bird_intent,
     is_live_fish_intent,
@@ -224,6 +226,11 @@ def _get_direct_guard_reply(prompt, img_bytes, history=None):
         return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     if is_no_sale_animal_intent(prompt):
         return build_no_sale_animal_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
+    setup_reply = build_setup_guard_reply(
+        items, MAIN_SHOP_WHATSAPP, prompt, history=history
+    )
+    if setup_reply:
+        return setup_reply
     scoped_reply = build_scoped_catalog_reply(
         items, MAIN_SHOP_WHATSAPP, prompt, history=history
     )
@@ -578,6 +585,11 @@ def run_self_diagnostics():
                 f"✅ *جدول المخزون (Sheets):* متصل ({count} صنف مسجل — "
                 f"آخر تحديث: {updated_str})."
             )
+            unclassified_report = get_unclassified_aquarium_report(
+                INVENTORY_CACHE.get("items") or []
+            )
+            if unclassified_report:
+                report.append(unclassified_report)
         else:
             report.append(
                 "⚠️ *جدول المخزون (Sheets):* تم الاتصال لكن لم تُقرأ أصناف؛ راجع الرابط والتبويب."

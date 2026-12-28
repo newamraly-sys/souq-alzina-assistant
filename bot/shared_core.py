@@ -1755,6 +1755,52 @@ def build_scoped_catalog_reply(
 
 
 # ==========================================
+# حارس «جهّز لي الحوض» (بناء تجهيزة من المخزون الفعلي)
+# ==========================================
+
+def _setup_builder_module():
+    """استيراد وحدة بناء التجهيزة محلياً لتفادي الاستيراد الدائري."""
+    import setup_builder
+    return setup_builder
+
+
+def build_setup_guard(items, shop_url=DEFAULT_SHOP_WHATSAPP, query="", history=None):
+    """إرجاع (الرد، خطة التجهيزة) إن كانت الرسالة طلب تجهيزة حوض، وإلا (None, None)."""
+    if not query:
+        return None, None
+    try:
+        sb = _setup_builder_module()
+        plan = sb.build_setup_plan(items, query, history=history)
+        if plan is None:
+            return None, None
+        reply = sb.format_setup_reply(
+            plan, shop_url=shop_url, history=history
+        )
+        return reply, plan
+    except Exception as exc:
+        logging.warning("Setup guard skipped: %s", type(exc).__name__)
+        return None, None
+
+
+def build_setup_guard_reply(items, shop_url=DEFAULT_SHOP_WHATSAPP, query="", history=None):
+    """رد مباشر موثق من الشيت لطلب «جهّز لي الحوض»."""
+    reply, _plan = build_setup_guard(
+        items, shop_url=shop_url, query=query, history=history
+    )
+    return reply
+
+
+def get_unclassified_aquarium_report(items, limit=6):
+    """تقرير أصناف قسم لوازم الأسماك التي لم يُتعرف على نوعها الدقيق."""
+    try:
+        return _setup_builder_module().format_unclassified_aquarium_report(
+            items, limit=limit
+        )
+    except Exception:
+        return ""
+
+
+# ==========================================
 # حارس الطيور الحية (بيع طيور الزينة الحية من الشيت)
 # ==========================================
 

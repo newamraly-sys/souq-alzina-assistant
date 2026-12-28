@@ -28,10 +28,12 @@ from shared_core import (  # noqa: E402
     build_no_sale_animal_reply,
     build_prompt_inventory_text,
     build_scoped_catalog_reply,
+    build_setup_guard_reply,
     format_inventory_text,
     format_price,
     format_product_image_caption,
     get_egypt_today,
+    get_unclassified_aquarium_report,
     is_food_query_intent,
     is_live_bird_intent,
     is_live_fish_intent,
@@ -48,9 +50,10 @@ from shared_core import (  # noqa: E402
     send_whatsapp_image_cloud,
     verify_meta_signature,
 )
-# استيراد صريح حتى تُضمَّن وحدة فهم النطاق في حزمة دالة Vercel
-# (shared_core يستوردها محلياً وقت التشغيل لتفادي الاستيراد الدائري).
+# استيراد صريح حتى تُضمَّن وحدتا فهم النطاق وبناء التجهيزة في حزمة دالة Vercel
+# (shared_core يستوردهما محلياً وقت التشغيل لتفادي الاستيراد الدائري).
 import catalog_scope  # noqa: E402,F401
+import setup_builder  # noqa: E402,F401
 from knowledge_engine import build_knowledge_prompt  # noqa: E402
 from assistant_policy import (  # noqa: E402
     build_conversation_context,
@@ -210,6 +213,11 @@ def get_direct_guard_reply(prompt, items, history=None):
         return build_food_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
     if is_no_sale_animal_intent(prompt):
         return build_no_sale_animal_reply(items, MAIN_SHOP_WHATSAPP, prompt, history=history)
+    setup_reply = build_setup_guard_reply(
+        items, MAIN_SHOP_WHATSAPP, prompt, history=history
+    )
+    if setup_reply:
+        return setup_reply
     scoped_reply = build_scoped_catalog_reply(
         items, MAIN_SHOP_WHATSAPP, prompt, history=history
     )
@@ -779,6 +787,11 @@ def run_self_diagnostics():
                     f"✅ *جدول المخزون (Sheets):* متصل ({items_count} صنف مسجل — "
                     f"آخر تحديث: {updated_str} بتوقيت القاهرة)."
                 )
+                unclassified_report = get_unclassified_aquarium_report(
+                    INVENTORY_CACHE.get("items", [])
+                )
+                if unclassified_report:
+                    report.append(unclassified_report)
             else:
                 report.append(
                     "⚠️ *جدول المخزون (Sheets):* تم الاتصال لكن لم تُقرأ أصناف؛ "
