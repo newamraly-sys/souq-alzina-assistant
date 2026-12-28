@@ -142,6 +142,10 @@ _HEAD_TERMS = {
             "مشط", "مقص", "اظافر", "منظف", "منظفات", "مطهر", "معطر",
             "مزيل رائحه", "بودره", "اسبراي", "عطر", "قطن", "مناديل",
             "منظف اذن", "غسول", "شاور", "صابون", "مبيض", "ملمع",
+            # معالجات مياه الأحواض ومزيلات الكلور عناية وليست أحواضاً.
+            "مزيل كلور", "مزيل الكلور", "مضاد كلور", "مضاد الكلور",
+            "معالج مياه", "معالج ماء", "كلور", "كلورامين", "بكتيريا",
+            "انزيمات", "صيانه",
         )
     ),
     "dry_food": _terms(
@@ -171,9 +175,9 @@ _HEAD_TERMS = {
     ),
     "substrate": _terms(
         (
-            "جرش", "حصي", "زلط", "كورال", "اكواسويل", "aquasoil",
+            "جرش", "حصي", "حصوه", "حصباء", "زلط", "كورال", "اكواسويل", "aquasoil",
             "رمل اسماك", "رمل للاسماك", "رمل بحري", "رمل احواض",
-            "رمل اسود", "بلاك ساند", "سن دولار",
+            "رمل اسود", "بلاك ساند", "سن دولار", "سمسمه",
         )
     ),
     "sand": _terms(("رمل", "sand")),
@@ -191,7 +195,10 @@ _HEAD_TERMS = {
         )
     ),
     "pump": _terms(
-        ("مضخه", "مضخات", "pump", "ايرليفت", "باور هيد", "راس مياه")
+        (
+            "مضخه", "مضخات", "pump", "ايرليفت", "باور هيد", "راس مياه",
+            "ماتور", "موتور", "يامب",
+        )
     ),
     "heater": _terms(
         ("سخان", "سخانات", "هيتر", "heater", "ثرموستات", "ترموستات")
@@ -357,7 +364,18 @@ def _is_aquarium_context(norm_text: str) -> bool:
     return _has_term(_strip_flavor_terms(norm_text), _AQUARIUM_CONTEXT_TERMS)
 
 
-def _is_tank_context(raw_tokens: Sequence[str], index: int) -> bool:
+_TANK_PRODUCT_PREFIXES = frozenset(
+    normalize_arabic(w)
+    for w in ("طقم", "كيت", "سيت", "مجموعه", "باكدج")
+)
+
+
+def _is_tank_context(
+    raw_tokens: Sequence[str],
+    index: int,
+    *,
+    product_name: bool = False,
+) -> bool:
     """هل ذكر «الحوض» هنا سياق (للحوض/في الحوض/لحوض) وليس المنتج المطلوب؟"""
     raw = raw_tokens[index]
     if raw.startswith(("لل", "بال", "كال")) and len(raw) > 3:
@@ -368,6 +386,13 @@ def _is_tank_context(raw_tokens: Sequence[str], index: int) -> bool:
             if " " not in phrase and token_forms(rest) & token_forms(phrase):
                 return True
     if index > 0:
+        # في أسماء الأصناف: «الحوض/أحواض السمك» بعد كلمة منتج أخرى
+        # (مثل «حصوة لزراعة الحوض» أو «مزيل كلور مياه أحواض السمك»)
+        # سياق للمنتج وليس المنتج نفسه، إلا إذا كان الاسم «طقم/كيت حوض».
+        if product_name and not all(
+            tok in _TANK_PRODUCT_PREFIXES for tok in raw_tokens[:index]
+        ):
+            return True
         prev = raw_tokens[index - 1]
         if prev in _PREPOSITION_TOKENS:
             # «من أحواض» طلب للأحواض نفسها، بخلاف «من الحوض» الذي سياق.
@@ -388,6 +413,8 @@ def _first_group_match(
     raw_tokens: Sequence[str],
     group: str,
     terms: dict,
+    *,
+    product_name: bool = False,
 ) -> Optional[int]:
     single = terms["single"]
     phrases = terms["phrases"]
@@ -395,7 +422,9 @@ def _first_group_match(
     for i, tok in enumerate(work_tokens):
         if tok == "__compound__":
             continue
-        if group == "tank" and _is_tank_context(raw_tokens, i):
+        if group == "tank" and _is_tank_context(
+            raw_tokens, i, product_name=product_name
+        ):
             continue
         if token_forms(tok) & single:
             return i
@@ -414,6 +443,7 @@ def _find_head_kind(
     *,
     animals: Iterable[str] = (),
     aquarium_ctx: bool = False,
+    product_name: bool = False,
 ) -> Optional[str]:
     """استخراج نوع المنتج الرئيسي من نص قصير (سؤال أو اسم منتج)."""
     tokens = normalize_arabic(norm_text).split()
@@ -448,7 +478,9 @@ def _find_head_kind(
             i += 1
 
     for group, terms in _HEAD_TERMS.items():
-        pos = _first_group_match(work, tokens, group, terms)
+        pos = _first_group_match(
+            work, tokens, group, terms, product_name=product_name
+        )
         if pos is not None:
             candidates.append((pos, _HEAD_PRIORITY.get(group, 9), group))
 
@@ -890,6 +922,7 @@ def _classify_fields(
         flavor_clean_name,
         animals=animals,
         aquarium_ctx=aquarium_ctx,
+        product_name=True,
     )
     if head is None and section in ("aquarium_supplies", "accessories"):
         # أسماء تجارية لا تحتوي كلمة نوع: نستخدم القسم كاحتياطي.

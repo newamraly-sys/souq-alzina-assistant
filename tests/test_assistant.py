@@ -555,6 +555,61 @@ class GuardTests(unittest.TestCase):
             )
         )
 
+    def test_scoped_tank_reply_excludes_gravel_conditioner_and_pumps(self):
+        aquarium = "لوازم أسماك الزينة والمعدات"
+        items = make_scope_items() + [
+            make_item(
+                "حصوة طبيعي حجم صغير سمسمة لزراعة الحوض",
+                aquarium,
+                30,
+            ),
+            make_item("ماتور رفع يامب للحوض 3 واط", aquarium, 120),
+            make_item(
+                "مزيل كلور ومعالج مياه أحواض السمك شيلد 125 ملم",
+                aquarium,
+                55,
+            ),
+        ]
+        outside_names = (
+            "حصوة طبيعي",
+            "ماتور رفع",
+            "مزيل كلور",
+            "ديكور للحوض",
+            "جرش أحواض",
+        )
+        for name in ("حصوة طبيعي", "ماتور رفع", "مزيل كلور"):
+            item = next(it for it in items if it["product"].startswith(name))
+            self.assertFalse(cscope.get_item_profile(item).is_tank, name)
+
+        tanks = sc.build_scoped_catalog_reply(
+            items, "201063512728", "عندكم احواض سمك؟"
+        )
+        self.assertIn("حوض سمك زجاج 60 سم", tanks)
+        self.assertIn("حوض سمك 30 سم", tanks)
+        for name in outside_names:
+            self.assertNotIn(name, tanks)
+
+        tanks_text = sc.build_prompt_inventory_text(items, "عندكم احواض سمك؟")
+        self.assertIn("نطاق الطلب: أحواض", tanks_text)
+        self.assertIn("حوض سمك زجاج 60 سم", tanks_text)
+        for name in outside_names:
+            self.assertNotIn(name, tanks_text)
+
+        gravel = sc.build_scoped_catalog_reply(
+            items, "201063512728", "عندكم حصوة/جرش للحوض؟"
+        )
+        self.assertIn("حصوة طبيعي", gravel)
+        self.assertIn("جرش أحواض", gravel)
+        self.assertNotIn("حوض سمك", gravel)
+        self.assertNotIn("مزيل كلور", gravel)
+
+        conditioner = sc.build_scoped_catalog_reply(
+            items, "201063512728", "عندكم مزيل كلور للأسماك؟"
+        )
+        self.assertIn("مزيل كلور", conditioner)
+        self.assertNotIn("حوض سمك", conditioner)
+        self.assertNotIn("حصوة", conditioner)
+
     def test_scoped_guard_mixed_long_request_history_and_clarification(self):
         items = make_scope_items()
         long_mixed = (
