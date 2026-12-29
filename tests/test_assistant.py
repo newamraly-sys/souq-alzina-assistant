@@ -597,6 +597,21 @@ class GuardTests(unittest.TestCase):
             )
         )
 
+    def test_scoped_catalog_reply_includes_product_image_links(self):
+        aquarium = "لوازم أسماك الزينة والمعدات"
+        items = [make_item("حوض سمك زجاج 60 سم", aquarium, 500)]
+        items[0]["product_image_url"] = (
+            "https://drive.google.com/file/d/1a2b3c4d5e6f7g8h9i0j/view"
+        )
+        reply = sc.build_scoped_catalog_reply(
+            items, "201063512728", "أحواض للسمك"
+        )
+        self.assertIn("حوض سمك زجاج 60 سم", reply)
+        self.assertIn("صورة المنتج", reply)
+        self.assertIn(
+            "https://lh3.googleusercontent.com/d/1a2b3c4d5e6f7g8h9i0j", reply
+        )
+
     def test_scoped_tank_reply_excludes_gravel_conditioner_and_pumps(self):
         aquarium = "لوازم أسماك الزينة والمعدات"
         items = make_scope_items() + [

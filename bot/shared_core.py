@@ -1741,10 +1741,21 @@ def build_scoped_catalog_reply(
             it.get("status")
             or ("متوفر" if it.get("available") else "غير متوفر")
         ).strip()
-        lines.append(
+        line = (
             f"▫️ *{it.get('product', '')}* — السعر: *{format_item_price(it)}* "
             f"— الحالة: *{status}*"
         )
+        # كتالوج بصري: إرفاق رابط صورة الصنف إن وُجد (قابلة للنقر في واتساب وستريملت)
+        img_value = (
+            it.get("product_image_url")
+            or it.get("image_url")
+            or it.get("رابط الصورة")
+            or ""
+        )
+        image_urls = extract_product_image_urls(img_value) if img_value else []
+        if image_urls:
+            line += f"\n   🖼️ صورة المنتج: {image_urls[0]}"
+        lines.append(line)
     if len(selected) > len(shown):
         lines.append(
             f"… و{len(selected) - len(shown)} صنف آخر داخل نفس النطاق "
