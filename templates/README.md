@@ -260,6 +260,8 @@ if (piBody && piBody.type === 'product_info_draft') {
 4. احفظ المشروع، ثم شغّل الدالة `buildPurchaseInvoicesSheet` مرة واحدة من محرر Apps Script للموافقة على الصلاحيات وإنشاء التبويب.
 5. من **Deploy ← Manage deployments** اضغط أيقونة التعديل (✏️) واختر **New version** ثم **Deploy** لنشر النسخة الجديدة من نفس الرابط. **لا تحتاج لتغيير `ORDER_WEBHOOK_URL`**.
 
+> **ملاحظة مهمة:** دالة `updateInventoryCategories` موجودة في `templates/build_inventory_sheet.gs` (سكربت قالب المخزون)، وليست في `templates/purchase_invoices_sheet.gs`. إذا ظهر خطأ «تعذر العثور على دالة النص البرمجي: updateInventoryCategories» فمعناه أن سكربت قالب المخزون غير موجود في مشروع Apps Script الحالي أو لم يُحفظ. أنشئ ملفاً جديداً في نفس المشروع (مثلاً `inventory_template.gs`) والصق فيه كامل محتوى `templates/build_inventory_sheet.gs` ثم احفظ، وبعدها شغّل `updateInventoryCategories`.
+
 > السكربت الجديد لا يعرّف دالة `onOpen` كي لا يتعارض مع قائمة «قالب المخزون» الموجودة؛ يمكنك إضافة عنصر قائمة لبناء الورقة يدوياً إذا رغبت.
 
 ## الخيار الثاني (استخدام مستقل): نشر السكربت الجديد كـ Webhook كامل
