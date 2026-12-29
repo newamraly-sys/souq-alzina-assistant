@@ -37,6 +37,7 @@ from shared_core import (  # noqa: E402
     build_live_bird_reply,
     build_live_fish_reply,
     build_no_sale_animal_reply,
+    build_product_features_reply,
     build_prompt_inventory_text,
     build_scoped_catalog_reply,
     build_setup_guard,
@@ -1445,6 +1446,13 @@ if prompt:
                     prompt,
                     history=history_for_retrieval,
                 )
+                if not guard_reply:
+                    guard_reply = build_product_features_reply(
+                        inventory_items,
+                        WHATSAPP_NUMBER,
+                        prompt,
+                        history=history_for_retrieval,
+                    )
                 if not guard_reply:
                     guard_reply = build_scoped_catalog_reply(
                         inventory_items,

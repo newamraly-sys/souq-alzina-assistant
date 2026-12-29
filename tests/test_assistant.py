@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import importlib.util
@@ -14,6 +15,7 @@ import json
 import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -27,6 +29,7 @@ import assistant_policy as ap  # noqa: E402
 import catalog_scope as cscope  # noqa: E402
 import care_companion as cc  # noqa: E402
 import conversation_store as cs  # noqa: E402
+import invoice_core as ic  # noqa: E402
 import knowledge_engine as ke  # noqa: E402
 import setup_builder as sb  # noqa: E402
 import shared_core as sc  # noqa: E402
@@ -612,6 +615,27 @@ class GuardTests(unittest.TestCase):
             "https://lh3.googleusercontent.com/d/1a2b3c4d5e6f7g8h9i0j", reply
         )
 
+    def test_scoped_catalog_reply_shows_specs_and_notes(self):
+        aquarium = "لوازم أسماك الزينة والمعدات"
+        item = make_item("حوض سمك زجاج 60 سم", aquarium, 500)
+        item["specs"] = "60 سم - زجاج 5 مم"
+        item["notes"] = "مناسب للأسماك المجتمعية"
+        reply = sc.build_scoped_catalog_reply(
+            [item], "201063512728", "أحواض للسمك"
+        )
+        self.assertIn("مواصفات: 60 سم - زجاج 5 مم", reply)
+        self.assertIn("ملاحظات: مناسب للأسماك المجتمعية", reply)
+
+    def test_inventory_prompt_line_includes_specs_in_compact_and_full(self):
+        item = make_item("حوض سمك زجاج 60 سم", "لوازم أسماك الزينة والمعدات", 500)
+        item["specs"] = "60 سم - زجاج 5 مم"
+        item["notes"] = "مناسب للأسماك المجتمعية"
+        full = sc._inventory_prompt_line(item)
+        compact = sc._inventory_prompt_line(item, compact=True)
+        self.assertIn("مواصفات: 60 سم - زجاج 5 مم", full)
+        self.assertIn("ملاحظات: مناسب للأسماك المجتمعية", full)
+        self.assertIn("مواصفات: 60 سم - زجاج 5 مم", compact)
+
     def test_scoped_tank_reply_excludes_gravel_conditioner_and_pumps(self):
         aquarium = "لوازم أسماك الزينة والمعدات"
         items = make_scope_items() + [
@@ -848,6 +872,129 @@ class GuardTests(unittest.TestCase):
         self.assertNotIn("أهلاً بك", follow_no_sale)
         self.assertIn("للتبني فقط", follow_no_sale)
 
+    def test_product_features_guard_shows_documented_fields_only(self):
+        aquarium = "لوازم أسماك الزينة والمعدات"
+        approved = make_item("فلتر داخلي هادئ 300 لتر/ساعة", aquarium, 180)
+        approved.update(
+            {
+                "specs": "300 لتر/ساعة - 5 واط",
+                "notes": "هدوء عالي",
+                "features": "تدفق قابل للتعديل",
+                "benefits": "ينقي المياه ويقلل العوالق",
+                "suitable_for": "أحواض حتى 100 لتر",
+                "limits": "لا يغني عن تغيير المياه الدوري",
+                "info_source": "ملصق العبوة",
+                "review_status": "معتمد",
+            }
+        )
+        draft = make_item("سخان غاطس 50 واط", aquarium, 150)
+        draft.update(
+            {
+                "features": "ميزة غير مراجعة يجب ألا تظهر",
+                "review_status": "قيد المراجعة",
+            }
+        )
+        items = [approved, draft]
+
+        reply = sc.build_product_features_reply(
+            items, "201063512728", "ايه مميزات فلتر داخلي هادئ 300 لتر/ساعة؟"
+        )
+        self.assertIsNotNone(reply)
+        self.assertIn("فلتر داخلي هادئ 300 لتر/ساعة", reply)
+        self.assertIn("المواصفات: 300 لتر/ساعة - 5 واط", reply)
+        self.assertIn("المميزات: تدفق قابل للتعديل", reply)
+        self.assertIn("الفوائد: ينقي المياه ويقلل العوالق", reply)
+        self.assertIn("يناسب: أحواض حتى 100 لتر", reply)
+        self.assertIn("حدود وتنبيهات: لا يغني عن تغيير المياه الدوري", reply)
+        self.assertIn("ملاحظات: هدوء عالي", reply)
+        self.assertIn(SHOP_LINK, reply)
+        self.assertNotIn("سخان", reply)
+
+        # الصنف غير المعتمد: لا تظهر مميزاته ويُصرّح بغياب التفاصيل الموثقة.
+        draft_reply = sc.build_product_features_reply(
+            items, "201063512728", "ايه فوائد سخان غاطس 50 واط؟"
+        )
+        self.assertIsNotNone(draft_reply)
+        self.assertNotIn("ميزة غير مراجعة", draft_reply)
+        self.assertIn("لا توجد مواصفات أو مميزات موثقة", draft_reply)
+
+        # متابعة من السجل: سؤال عام عن المميزات بعد ذكر المنتج سابقاً.
+        history = [
+            {"role": "user", "content": "عايز فلتر داخلي هادئ 300 لتر/ساعة"},
+            {"role": "assistant", "content": "متوفر بسعر 180 جنيه."},
+        ]
+        follow_reply = sc.build_product_features_reply(
+            items, "201063512728", "ايه مميزاته؟", history=history
+        )
+        self.assertIsNotNone(follow_reply)
+        self.assertIn("تدفق قابل للتعديل", follow_reply)
+
+    def test_product_features_guard_boundaries(self):
+        aquarium = "لوازم أسماك الزينة والمعدات"
+        items = [
+            make_item(
+                "فلتر داخلي هادئ 300 لتر/ساعة",
+                aquarium,
+                180,
+                specs="300 لتر/ساعة",
+            ),
+            make_item("حوض سمك زجاج 60 سم", aquarium, 900),
+        ]
+        for query in (
+            "بكام فلتر داخلي هادئ 300 لتر/ساعة؟",
+            "الفلتر الداخلي متوفر؟",
+            "عندي عيب في فلتر داخلي هادئ 300 لتر/ساعة",
+            "عندك مشكلة في فلتر داخلي هادئ؟",
+            "ازاي أعتني بالحوض؟",
+            "جهزلي حوض سمك 60 سم",
+        ):
+            self.assertIsNone(
+                sc.build_product_features_reply(
+                    items, "201063512728", query
+                ),
+                query,
+            )
+        self.assertFalse(sc.is_product_features_intent("ازاي أعتني بالحوض؟"))
+        self.assertTrue(
+            sc.is_product_features_intent(
+                "ايه الفرق بين فلتر داخلي هادئ وحوض سمك زجاج 60 سم؟"
+            )
+        )
+        # لا مطابقة لصنف محدد: لا يختطف السؤال.
+        self.assertIsNone(
+            sc.build_product_features_reply(
+                items, "201063512728", "ايه مميزات جهاز غير موجود؟"
+            )
+        )
+
+    def test_product_info_columns_parse_and_review_status(self):
+        csv_text = (
+            "المنتج,القسم,السعر,التوفر,ملاحظات,تاريخ الانتهاء,عدد الطلبات,"
+            "رابط الصورة,مواصفات الغلاف,أسماء بديلة,صورة المنتج,"
+            "مميزات,فوائد,يناسب,حدود وتنبيهات,مصدر المعلومات,حالة المراجعة,تاريخ المراجعة\n"
+            "فلتر داخلي,لوازم أسماك الزينة والمعدات,180,متوفر,,,,,,,,"
+            "تدفق قابل للتعديل,تنقية المياه,أحواض حتى 100 لتر,لا يغني عن التغيير,"
+            "ملصق العبوة,معتمد,2026-12-01\n"
+        )
+        parsed = sc.parse_inventory_csv(csv_text)
+        self.assertEqual(len(parsed), 1)
+        item = parsed[0]
+        self.assertEqual(item["features"], "تدفق قابل للتعديل")
+        self.assertEqual(item["benefits"], "تنقية المياه")
+        self.assertEqual(item["suitable_for"], "أحواض حتى 100 لتر")
+        self.assertEqual(item["limits"], "لا يغني عن التغيير")
+        self.assertEqual(item["info_source"], "ملصق العبوة")
+        self.assertEqual(item["review_status"], "معتمد")
+        self.assertTrue(sc.is_product_info_approved(item))
+        self.assertTrue(sc.is_product_info_approved(make_item("جوبي", "أسماك", 15)))
+        for status in ("قيد المراجعة", "مسودة", "draft", "مرفوض", "غير معتمد"):
+            self.assertFalse(
+                sc.is_product_info_approved({"review_status": status}), status
+            )
+        self.assertFalse(
+            sc.is_product_info_approved({"review_status": "pending review"})
+        )
+
 
 class PolicyPromptTests(unittest.TestCase):
     def test_store_card_identity(self):
@@ -934,6 +1081,45 @@ class PolicyPromptTests(unittest.TestCase):
         self.assertIn("3 شهور", prompt)
         self.assertEqual(ap.build_conversation_context([]), "")
         self.assertEqual(ap.build_conversation_context(None), "")
+
+    def test_conversation_context_extracts_experience_water_intent_and_counts(self):
+        history = [
+            {"role": "user", "content": "أنا مبتدئ وعندي 3 سمكات في حوض مالح"},
+            {"role": "assistant", "content": "أهلاً بك."},
+            {"role": "user", "content": "عندي قطتين كمان"},
+            {"role": "assistant", "content": "تمام."},
+            {"role": "user", "content": "عايز أشتري فلتر مناسب"},
+            {"role": "assistant", "content": "أي مقاس حوض؟"},
+        ]
+        context = ap.build_conversation_context(history)
+        self.assertIn("مستوى الخبرة المذكور: مبتدئ", context)
+        self.assertIn("نوع المياه/الحوض المذكور: مالح/بحري", context)
+        self.assertIn("عدد/أنواع الحيوانات المذكورة", context)
+        self.assertIn("3 أسماك", context)
+        self.assertIn("2 قطط", context)
+        self.assertIn("نية العميل المذكورة: يرغب في الشراء", context)
+
+        # استفسار فقط ونوع مياه عذب.
+        inquiry = [
+            {"role": "user", "content": "مجرد استفسار: عندكم حوض عذب؟"},
+        ]
+        inquiry_context = ap.build_conversation_context(inquiry)
+        self.assertIn("استفسار/معرفة فقط", inquiry_context)
+        self.assertIn("نوع المياه/الحوض المذكور: عذب", inquiry_context)
+        self.assertNotIn("يرغب في الشراء", inquiry_context)
+
+        # بدون سياق حوض/سمك لا يُستنتج نوع المياه من كلمة منفردة.
+        no_context = ap.build_conversation_context(
+            [{"role": "user", "content": "الطعام المالح؟"}]
+        )
+        self.assertNotIn("نوع المياه/الحوض", no_context)
+
+        # السقف الافتراضي ارتفع إلى 1200 حرف.
+        long_history = [
+            {"role": "user", "content": f"رسالة طويلة رقم {i} " + "تفاصيل " * 30}
+            for i in range(20)
+        ]
+        self.assertLessEqual(len(ap.build_conversation_context(long_history)), 1200)
 
 
 class PriceSanitizationTests(unittest.TestCase):
@@ -3242,6 +3428,353 @@ class EntryPointSmokeTests(unittest.TestCase):
                 self.assertIn(needle, src, f"{rel}: {needle}")
             self.assertNotIn("limit=10", src, rel)
             self.assertNotIn("max_chars=7500", src, rel)
+
+
+class _FakeGenaiPart:
+    def __init__(self, kind, **kwargs):
+        self.kind = kind
+        self.kwargs = kwargs
+
+    @classmethod
+    def from_text(cls, text):
+        return cls("text", text=text)
+
+    @classmethod
+    def from_bytes(cls, data, mime_type):
+        return cls("bytes", data=data, mime_type=mime_type)
+
+
+class _FakeGenaiConfig:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+
+class _FakeGenaiContent:
+    def __init__(self, role=None, parts=None):
+        self.role = role
+        self.parts = parts or []
+
+
+class _RecordingGeminiModels:
+    def __init__(self, responses):
+        self.responses = responses
+        self.calls = []
+
+    def generate_content(self, model, contents, config):
+        self.calls.append(
+            {"model": model, "contents": contents, "config": config}
+        )
+        response = self.responses.get(model)
+        if isinstance(response, Exception):
+            raise response
+        return _FakeGeminiResponse(response)
+
+
+class _FakeWebhookResponse:
+    def __init__(self, body):
+        self._body = body.encode("utf-8")
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class ProductInfoDraftTests(unittest.TestCase):
+    @staticmethod
+    def _fake_genai_types():
+        return types.SimpleNamespace(
+            Part=_FakeGenaiPart,
+            GenerateContentConfig=_FakeGenaiConfig,
+            Content=_FakeGenaiContent,
+        )
+
+    def test_parse_product_info_caption_detection(self):
+        self.assertEqual(ic.parse_product_info_caption(""), (False, ""))
+        self.assertEqual(ic.parse_product_info_caption("فاتورة"), (False, ""))
+        self.assertEqual(ic.parse_product_info_caption("تشخيص سمكة"), (False, ""))
+        self.assertEqual(
+            ic.parse_product_info_caption("منتج نيو لايف سبكترا 100 مل"),
+            (True, "نيو لايف سبكترا 100 مل"),
+        )
+        self.assertEqual(
+            ic.parse_product_info_caption("معلومات منتج: سخان حوض 100 واط"),
+            (True, "سخان حوض 100 واط"),
+        )
+        self.assertEqual(
+            ic.parse_product_info_caption("بيانات منتج سخان"),
+            (True, "سخان"),
+        )
+
+    def test_parse_product_info_image_extracts_label_fields_only(self):
+        payload = json.dumps(
+            {
+                "product_name_on_label": "NEW LIFE SPECTRA 100ML",
+                "specs": "100 مل",
+                "features": ["أقراص متوسطة", "تطفو ببطء"],
+                "benefits": "",
+                "suitable_for": "أسماك الزينة",
+                "limits": "لا تتجاوز الجرعة اليومية",
+                "not_shown": [
+                    "الفوائد الغذائية الدقيقة",
+                    "الفوائد الغذائية الدقيقة",
+                    "السعر",
+                ],
+            },
+            ensure_ascii=False,
+        )
+        models = _RecordingGeminiModels(
+            {
+                "gemini-bad": RuntimeError("temporary failure"),
+                "gemini-good": payload,
+            }
+        )
+        client = types.SimpleNamespace(models=models)
+        with mock.patch.object(ic, "genai_types", self._fake_genai_types()):
+            info, err = ic.parse_product_info_image(
+                b"img-bytes",
+                "image/png",
+                product_hint="نيو لايف سبكترا",
+                gemini_client=client,
+                vision_models=("gemini-bad", "gemini-good"),
+                total_budget=10.0,
+                per_model_timeout=2.0,
+            )
+
+        self.assertIsNone(err)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["product_name_on_label"], "NEW LIFE SPECTRA 100ML")
+        self.assertEqual(info["specs"], "100 مل")
+        self.assertEqual(info["features"], "أقراص متوسطة، تطفو ببطء")
+        self.assertEqual(info["benefits"], "")
+        self.assertEqual(info["suitable_for"], "أسماك الزينة")
+        self.assertEqual(info["limits"], "لا تتجاوز الجرعة اليومية")
+        self.assertEqual(info["review_status"], "قيد المراجعة")
+        self.assertIn("ملصق العبوة", info["info_source"])
+        self.assertEqual(info["product_hint"], "نيو لايف سبكترا")
+        self.assertEqual(
+            info["not_shown"], ["الفوائد الغذائية الدقيقة", "السعر"]
+        )
+        self.assertEqual(
+            [call["model"] for call in models.calls],
+            ["gemini-bad", "gemini-good"],
+        )
+        prompt_text = models.calls[0]["contents"][0].parts[0].kwargs["text"]
+        self.assertIn("نيو لايف سبكترا", prompt_text)
+        self.assertIn("لا تستنتج", prompt_text)
+        img_part = models.calls[0]["contents"][0].parts[1]
+        self.assertEqual(img_part.kwargs["data"], b"img-bytes")
+        self.assertEqual(img_part.kwargs["mime_type"], "image/png")
+
+    def test_forward_product_info_draft_payload_and_response(self):
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured["url"] = req.full_url
+            captured["timeout"] = timeout
+            captured["body"] = json.loads(req.data.decode("utf-8"))
+            return _FakeWebhookResponse(
+                json.dumps(
+                    {
+                        "status": "success",
+                        "matched_product": "نيو لايف سبكترا 100 مل",
+                        "updated_fields": [
+                            "مميزات",
+                            "فوائد",
+                            "حالة المراجعة",
+                        ],
+                        "sheet": "المخزون",
+                        "message": "تم حفظ مسودة معلومات المنتج.",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+        info = {
+            "product_name_on_label": "NEW LIFE SPECTRA 100ML",
+            "specs": "100 مل",
+            "features": "أقراص متوسطة",
+            "review_status": "معتمد",
+            "info_source": "",
+        }
+        with mock.patch.object(ic, "urlopen", side_effect=fake_urlopen):
+            result = ic.forward_product_info_draft(
+                info,
+                b"raw-image",
+                "image/jpeg",
+                product_hint="نيو لايف سبكترا 100 مل",
+                webhook_url="https://example.test/exec",
+                timeout=7,
+            )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["matched_product"], "نيو لايف سبكترا 100 مل")
+        self.assertEqual(
+            result["updated_fields"], ["مميزات", "فوائد", "حالة المراجعة"]
+        )
+        self.assertEqual(captured["url"], "https://example.test/exec")
+        self.assertEqual(captured["timeout"], 7.0)
+        payload = captured["body"]
+        self.assertEqual(payload["type"], "product_info_draft")
+        self.assertEqual(payload["product_hint"], "نيو لايف سبكترا 100 مل")
+        self.assertEqual(payload["image_mime"], "image/jpeg")
+        self.assertEqual(
+            payload["image_base64"],
+            base64.b64encode(b"raw-image").decode("utf-8"),
+        )
+        self.assertEqual(payload["info"]["review_status"], "قيد المراجعة")
+        self.assertIn("ملصق العبوة", payload["info"]["info_source"])
+        self.assertEqual(payload["info"]["features"], "أقراص متوسطة")
+
+    def test_forward_product_info_draft_requires_url_and_reports_errors(self):
+        missing = ic.forward_product_info_draft(
+            {"features": "x"}, product_hint="منتج", webhook_url=""
+        )
+        self.assertFalse(missing["ok"])
+        self.assertIn("ORDER_WEBHOOK_URL", missing["message"])
+
+        with mock.patch.object(
+            ic, "urlopen", side_effect=RuntimeError("connection refused")
+        ):
+            failed = ic.forward_product_info_draft(
+                {"features": "x"},
+                product_hint="منتج",
+                webhook_url="https://example.test/exec",
+            )
+        self.assertFalse(failed["ok"])
+        self.assertIn("connection refused", failed["message"])
+
+    def test_handle_product_info_draft_end_to_end(self):
+        payload = json.dumps(
+            {
+                "product_name_on_label": "NEW LIFE SPECTRA 100ML",
+                "specs": "100 مل",
+                "features": "أقراص متوسطة تطفو ببطء",
+                "benefits": "",
+                "suitable_for": "أسماك الزينة",
+                "limits": "",
+                "not_shown": ["الفوائد الغذائية الدقيقة"],
+            },
+            ensure_ascii=False,
+        )
+        models = _RecordingGeminiModels({"gemini-good": payload})
+        client = types.SimpleNamespace(models=models)
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured["body"] = json.loads(req.data.decode("utf-8"))
+            return _FakeWebhookResponse(
+                json.dumps(
+                    {
+                        "status": "success",
+                        "matched_product": "نيو لايف سبكترا 100 مل",
+                        "updated_fields": ["مميزات", "حالة المراجعة"],
+                        "sheet": "المخزون",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+        with mock.patch.object(
+            ic, "genai_types", self._fake_genai_types()
+        ), mock.patch.object(ic, "urlopen", side_effect=fake_urlopen):
+            result = ic.handle_product_info_draft(
+                b"img",
+                "image/jpeg",
+                product_hint="نيو لايف سبكترا 100 مل",
+                gemini_client=client,
+                webhook_url="https://example.test/exec",
+                vision_models=("gemini-good",),
+            )
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["stage"], "forward")
+        self.assertIn("مسودة معلومات المنتج من الصورة", result["reply"])
+        self.assertIn("قيد المراجعة", result["reply"])
+        self.assertIn("نيو لايف سبكترا 100 مل", result["reply"])
+        self.assertIn("لم يظهر على العبوة", result["reply"])
+        self.assertEqual(captured["body"]["type"], "product_info_draft")
+        self.assertEqual(
+            captured["body"]["info"]["review_status"], "قيد المراجعة"
+        )
+
+    def test_handle_product_info_draft_skips_sheet_when_label_empty(self):
+        payload = json.dumps(
+            {
+                "product_name_on_label": "",
+                "specs": "",
+                "features": "",
+                "benefits": "",
+                "suitable_for": "",
+                "limits": "",
+                "not_shown": ["كل شيء غير واضح"],
+            },
+            ensure_ascii=False,
+        )
+        models = _RecordingGeminiModels({"gemini-good": payload})
+        client = types.SimpleNamespace(models=models)
+        with mock.patch.object(
+            ic, "genai_types", self._fake_genai_types()
+        ), mock.patch.object(ic, "urlopen") as mock_urlopen:
+            result = ic.handle_product_info_draft(
+                b"img",
+                "image/jpeg",
+                product_hint="سخان",
+                gemini_client=client,
+                webhook_url="https://example.test/exec",
+                vision_models=("gemini-good",),
+            )
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["stage"], "parse")
+        self.assertFalse(mock_urlopen.called)
+        self.assertIn("لم يُعدَّل تبويب المخزون", result["reply"])
+
+    def test_product_info_templates_and_entrypoints_wired(self):
+        inv_src = (
+            ROOT / "templates" / "build_inventory_sheet.gs"
+        ).read_text(encoding="utf-8")
+        for needle in (
+            "PRODUCT_INFO_COLUMNS",
+            "'مميزات'",
+            "'فوائد'",
+            "'يناسب'",
+            "'حدود وتنبيهات'",
+            "'مصدر المعلومات'",
+            "'حالة المراجعة'",
+            "'تاريخ المراجعة'",
+            "لا تخمين ولا منتديات",
+            "presentHeaders[colDef.header]",
+        ):
+            self.assertIn(needle, inv_src, needle)
+        self.assertIn("function updateInventoryCategories", inv_src)
+
+        pi_src = (
+            ROOT / "templates" / "purchase_invoices_sheet.gs"
+        ).read_text(encoding="utf-8")
+        for needle in (
+            "type === 'product_info_draft'",
+            "function handleProductInfoDraft_",
+            "function piEnsureInventoryInfoColumns_",
+            "function piNormArabicKey_",
+            "'قيد المراجعة'",
+            "updated_fields",
+            "updated_fields: updated",
+        ):
+            self.assertIn(needle, pi_src, needle)
+
+        for rel in ("whatsapp_bot.py", "bot/api/index.py"):
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            for needle in (
+                "parse_product_info_caption",
+                "handle_product_info_draft",
+                "PRODUCT_INFO_PROCESSING_ERROR",
+            ):
+                self.assertIn(needle, src, f"{rel}: {needle}")
 
 
 if __name__ == "__main__":

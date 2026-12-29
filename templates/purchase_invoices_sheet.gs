@@ -4,6 +4,7 @@
  * ينشئ تبويب «فواتير الشراء» ويكتب فيه بنود الفواتير الواردة من بوت واتساب
  * (bot/api/index.py) مع الحفاظ على توافق كامل مع أنواع الطلبات الحالية:
  *   - purchase_invoice : كتابة الفاتورة في تبويب «فواتير الشراء»
+ *   - product_info_draft : حفظ مسودة معلومات منتج (من صورة عبوة) في صف المخزون المطابق بحالة «قيد المراجعة»
  *   - question         : تسجيل السؤال في تبويب «أسئلة العملاء»
  *   - products         : تسجيل الطلب في تبويب «الطلبات» + زيادة «عدد الطلبات» بالمخزون
  *
@@ -206,6 +207,9 @@ function piHandleWebhookRequest_(e) {
 
     if (type === 'purchase_invoice') {
       return piJson_(handlePurchaseInvoice_(body, e));
+    }
+    if (type === 'product_info_draft') {
+      return piJson_(handleProductInfoDraft_(body));
     }
     if (type === 'question') {
       return piJson_(handleQuestionLog_(body));
@@ -577,6 +581,249 @@ function piIncrementInventoryOrders_(ss, products) {
     sheet.getRange(2, ordersCol + 1, counts.length, 1).setValues(counts);
   }
   return updated;
+}
+
+// ==========================================
+// مسودة معلومات المنتج من صور العبوات (product_info_draft)
+// ==========================================
+
+/**
+ * توحيد النص العربي للمطابقة بين اسم المنتج في تعليق الصورة واسمه في تبويب المخزون.
+ */
+function piNormArabicKey_(value) {
+  let s = String(value || '').toLowerCase();
+  s = s.replace(/[\u064B-\u0652\u0640]/g, '');
+  s = s.replace(/[أإآٱ]/g, 'ا');
+  s = s.replace(/ة/g, 'ه');
+  s = s.replace(/ى/g, 'ي');
+  s = s.replace(/[٠-٩]/g, function (d) {
+    return String('٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+  });
+  s = s.replace(/[^\u0621-\u064Aa-z0-9]+/g, ' ');
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * يضمن وجود أعمدة معلومات المنتج (مميزات/فوائد/يناسب/حدود وتنبيهات/مصدر/حالة/تاريخ)
+ * في رأس تبويب المخزون دون حذف أي بيانات، ويعيد خريطة (اسم العمود -> فهرس 0-based).
+ */
+function piEnsureInventoryInfoColumns_(sheet, headers, fieldDefs) {
+  const map = {};
+  let lastHeaderIndex = -1;
+  for (let i = 0; i < headers.length; i++) {
+    const header = piToText_(headers[i]);
+    if (header) {
+      map[header] = i;
+      lastHeaderIndex = i;
+    }
+  }
+  const styleCol = map['المنتج'] !== undefined ? map['المنتج'] + 1 : 1;
+  const added = [];
+  fieldDefs.forEach(function (def) {
+    if (Object.prototype.hasOwnProperty.call(map, def.header)) return;
+    lastHeaderIndex += 1;
+    if (sheet.getMaxColumns() < lastHeaderIndex + 1) {
+      sheet.insertColumnsAfter(
+        sheet.getMaxColumns(),
+        lastHeaderIndex + 1 - sheet.getMaxColumns()
+      );
+    }
+    const headerCell = sheet.getRange(1, lastHeaderIndex + 1);
+    headerCell.setValue(def.header);
+    try {
+      sheet.getRange(1, styleCol).copyTo(headerCell, { formatOnly: true });
+    } catch (formatErr) {}
+    if (def.width) sheet.setColumnWidth(lastHeaderIndex + 1, def.width);
+    while (headers.length <= lastHeaderIndex) headers.push('');
+    headers[lastHeaderIndex] = def.header;
+    map[def.header] = lastHeaderIndex;
+    added.push(def.header);
+  });
+  return { map: map, added: added };
+}
+
+/**
+ * يستقبل طلب product_info_draft:
+ * {
+ *   type: 'product_info_draft',
+ *   product_hint: 'اسم المنتج كما في تعليق المدير',
+ *   info: { specs, features, benefits, suitable_for, limits, info_source, review_status, product_name_on_label },
+ *   image_base64, image_mime
+ * }
+ * ويبحث عن صف المنتج المطابق في تبويب «المخزون» ويكتب الحقول المستخرجة بحالة «قيد المراجعة»
+ * (لا ينشئ صف منتج جديداً، ولا يكتب فوق حقل فارغ غير مستخرج).
+ */
+function handleProductInfoDraft_(body) {
+  try {
+    body = body || {};
+    const info =
+      body.info && typeof body.info === 'object' && !Array.isArray(body.info)
+        ? body.info
+        : {};
+    const hintRaw =
+      piToText_(body.product_hint) ||
+      piToText_(info.product_hint) ||
+      piToText_(info.product_name_on_label);
+    if (!hintRaw) {
+      return {
+        status: 'error',
+        message: 'اسم المنتج غير محدد في الطلب (product_hint).',
+      };
+    }
+
+    const ss = piGetSpreadsheet_();
+    const sheet = ss.getSheetByName(PI_CONFIG.SHEETS.INVENTORY);
+    if (!sheet) {
+      return {
+        status: 'error',
+        message: 'تبويب «' + PI_CONFIG.SHEETS.INVENTORY + '» غير موجود في الجدول.',
+      };
+    }
+
+    const lastRow = Math.max(sheet.getLastRow(), 1);
+    const lastCol = Math.max(sheet.getLastColumn(), 1);
+    const values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+    const headers = values[0].map(function (h) { return piToText_(h); });
+    const productCol = headers.indexOf('المنتج');
+    if (productCol === -1) {
+      return {
+        status: 'error',
+        message: 'عمود «المنتج» غير موجود في تبويب المخزون.',
+      };
+    }
+    const aliasesCol = headers.indexOf('أسماء بديلة');
+    const hintKey = piNormArabicKey_(hintRaw);
+    if (!hintKey) {
+      return { status: 'error', message: 'اسم المنتج في الطلب غير صالح.' };
+    }
+
+    const exact = [];
+    const partial = [];
+    for (let r = 1; r < values.length; r++) {
+      const productName = piToText_(values[r][productCol]);
+      if (!productName) continue;
+      const keys = [piNormArabicKey_(productName)];
+      if (aliasesCol !== -1) {
+        piToText_(values[r][aliasesCol])
+          .split(/[,،;؛\n]+/)
+          .forEach(function (alias) {
+            const key = piNormArabicKey_(alias);
+            if (key) keys.push(key);
+          });
+      }
+      let isExact = false;
+      let isPartial = false;
+      for (let k = 0; k < keys.length; k++) {
+        const key = keys[k];
+        if (!key) continue;
+        if (key === hintKey) {
+          isExact = true;
+          break;
+        }
+        if (
+          key.length >= 3 &&
+          (hintKey.indexOf(key) !== -1 || key.indexOf(hintKey) !== -1)
+        ) {
+          isPartial = true;
+        }
+      }
+      const entry = { row: r + 1, name: productName };
+      if (isExact) exact.push(entry);
+      else if (isPartial) partial.push(entry);
+    }
+
+    let match = null;
+    if (exact.length === 1) {
+      match = exact[0];
+    } else if (exact.length > 1) {
+      return {
+        status: 'error',
+        message:
+          'يوجد أكثر من منتج مطابق لـ «' + hintRaw + '»: ' +
+          exact.map(function (m) { return m.name; }).join('، ') +
+          '. اكتب الاسم الأدق بعد كلمة «منتج».',
+      };
+    } else if (partial.length === 1) {
+      match = partial[0];
+    } else if (partial.length > 1) {
+      return {
+        status: 'error',
+        message:
+          'يوجد أكثر من منتج محتمل لـ «' + hintRaw + '»: ' +
+          partial.slice(0, 6).map(function (m) { return m.name; }).join('، ') +
+          '. اكتب الاسم الأدق بعد كلمة «منتج».',
+      };
+    }
+    if (!match) {
+      return {
+        status: 'error',
+        message:
+          'لم يتم العثور على المنتج «' + hintRaw + '» في تبويب «المخزون». ' +
+          'أضفه أولاً بنفس اسمه أو اكتب الاسم الصحيح بعد كلمة «منتج».',
+      };
+    }
+
+    const fieldDefs = [
+      { header: 'مواصفات الغلاف', key: 'specs', width: 210 },
+      { header: 'مميزات', key: 'features', width: 280 },
+      { header: 'فوائد', key: 'benefits', width: 280 },
+      { header: 'يناسب', key: 'suitable_for', width: 220 },
+      { header: 'حدود وتنبيهات', key: 'limits', width: 240 },
+      { header: 'مصدر المعلومات', key: 'info_source', width: 190 },
+      { header: 'حالة المراجعة', key: 'review_status', width: 140 },
+      { header: 'تاريخ المراجعة', key: 'review_date', width: 125 },
+    ];
+    const colInfo = piEnsureInventoryInfoColumns_(sheet, headers, fieldDefs);
+    const map = colInfo.map;
+
+    const timezone =
+      (typeof Session !== 'undefined' && Session.getScriptTimeZone && Session.getScriptTimeZone()) ||
+      'Africa/Cairo';
+    const today =
+      typeof Utilities !== 'undefined' && Utilities.formatDate
+        ? Utilities.formatDate(new Date(), timezone, 'yyyy-MM-dd')
+        : '';
+
+    const updated = [];
+    fieldDefs.forEach(function (def) {
+      let value = '';
+      if (def.key === 'info_source') {
+        value =
+          piToText_(info.info_source) ||
+          'ملصق العبوة (قراءة آلية - بانتظار مراجعة المدير)';
+      } else if (def.key === 'review_status') {
+        value = 'قيد المراجعة';
+      } else if (def.key === 'review_date') {
+        value = today;
+      } else {
+        value = piToText_(info[def.key]);
+      }
+      if (!value) return;
+      const col = map[def.header];
+      if (col === undefined) return;
+      sheet.getRange(match.row, col + 1).setValue(value);
+      updated.push(def.header);
+    });
+
+    return {
+      status: 'success',
+      matched_product: match.name,
+      updated_fields: updated,
+      review_status: 'قيد المراجعة',
+      sheet: sheet.getName(),
+      message:
+        'تم حفظ مسودة معلومات المنتج في صف «' + match.name +
+        '» بحالة «قيد المراجعة».',
+    };
+  } catch (err) {
+    console.error('PI_PRODUCT_INFO_ERROR: ' + err);
+    return {
+      status: 'error',
+      message:
+        'تعذر حفظ مسودة معلومات المنتج: ' +
+        (err && err.message ? err.message : String(err)),
+    };
+  }
 }
 
 // ==========================================

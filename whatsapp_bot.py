@@ -27,6 +27,7 @@ from shared_core import (  # noqa: E402
     build_live_bird_reply,
     build_live_fish_reply,
     build_no_sale_animal_reply,
+    build_product_features_reply,
     build_prompt_inventory_text,
     build_scoped_catalog_reply,
     build_setup_guard_reply,
@@ -69,8 +70,11 @@ from conversation_store import (  # noqa: E402
 from invoice_core import (  # noqa: E402
     build_gemini_http_options,
     build_invoice_unexpected_error_reply,
+    build_product_info_unexpected_error_reply,
     check_webhook_health,
+    handle_product_info_draft,
     handle_purchase_invoice,
+    parse_product_info_caption,
 )
 
 app = Flask(__name__)
@@ -238,6 +242,11 @@ def _get_direct_guard_reply(prompt, img_bytes, history=None):
     )
     if setup_reply:
         return setup_reply
+    features_reply = build_product_features_reply(
+        items, MAIN_SHOP_WHATSAPP, prompt, history=history
+    )
+    if features_reply:
+        return features_reply
     scoped_reply = build_scoped_catalog_reply(
         items, MAIN_SHOP_WHATSAPP, prompt, history=history
     )
@@ -573,6 +582,57 @@ def handle_invoice_async(sender, media_id):
             pass
 
 
+def handle_product_info_draft_async(sender, media_id, product_hint=""):
+    """مسار صور المدير بتعليق «منتج ...»: قراءة ملصق المنتج وحفظ مسودته في المخزون."""
+    try:
+        img_bytes, img_mime = download_whatsapp_image(media_id)
+        if not img_bytes:
+            send_whatsapp_text(
+                sender,
+                "تعذر تحميل الصورة من خوادم واتساب، يرجى إعادة إرسالها.",
+            )
+            return
+
+        send_whatsapp_text(
+            sender,
+            "⏳ جاري قراءة ملصق المنتج عبر محرك الرؤية المجاني...",
+        )
+        result = handle_product_info_draft(
+            img_bytes,
+            img_mime or "image/jpeg",
+            product_hint=product_hint,
+            gemini_client=gemini_client,
+            webhook_url=ORDER_WEBHOOK_URL,
+            vision_models=INVOICE_VISION_MODELS,
+        )
+        info_json = result.get("info") or {}
+        if info_json:
+            print("PARSED_PRODUCT_INFO:", info_json, flush=True)
+        fwd_info = result.get("forward") or {}
+        if fwd_info:
+            print(
+                "PRODUCT_INFO_FWD:",
+                fwd_info.get("ok"),
+                fwd_info.get("message"),
+                flush=True,
+            )
+        send_whatsapp_text(
+            sender, result.get("reply") or "تعذرت معالجة صورة المنتج."
+        )
+    except Exception as prod_err:
+        print(
+            "PRODUCT_INFO_PROCESSING_ERROR:",
+            safe_error_summary(prod_err),
+            flush=True,
+        )
+        try:
+            send_whatsapp_text(
+                sender, build_product_info_unexpected_error_reply(prod_err)
+            )
+        except Exception:
+            pass
+
+
 def run_self_diagnostics():
     """تقرير فحص سريع لحالة الشيت والمفاتيح وويب هوك الفواتير."""
     report = ["🔍 *تقرير الفحص الذاتي للنظام (بوت واتساب):*"]
@@ -722,7 +782,16 @@ def receive_webhook():
                             bool(ADMIN_PHONE)
                             and normalize_msisdn(sender) == normalize_msisdn(ADMIN_PHONE)
                         )
-                        if is_admin and not normalize_arabic(raw_caption).startswith("تشخيص"):
+                        is_product_draft, product_hint = parse_product_info_caption(
+                            raw_caption
+                        )
+                        if is_admin and is_product_draft:
+                            threading.Thread(
+                                target=handle_product_info_draft_async,
+                                args=(sender, media_id, product_hint),
+                                daemon=True,
+                            ).start()
+                        elif is_admin and not normalize_arabic(raw_caption).startswith("تشخيص"):
                             threading.Thread(
                                 target=handle_invoice_async,
                                 args=(sender, media_id),

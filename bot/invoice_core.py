@@ -23,7 +23,7 @@ try:  # pragma: no cover - يُدار في بيئة التشغيل الفعلي�
 except Exception:  # pragma: no cover
     genai_types = None
 
-from shared_core import safe_error_summary
+from shared_core import normalize_arabic, safe_error_summary
 
 
 # النموذج المجاني المتاح حالياً أولاً، ثم بقية النماذج كاحتياطي سريع.
@@ -93,6 +93,517 @@ INVOICE_INSTRUCTION = """
 دليل الأصناف المعتمدة حالياً للربط:
 {catalog_context}
 """
+
+
+PRODUCT_INFO_REVIEW_STATUS = "قيد المراجعة"
+PRODUCT_INFO_SOURCE_DEFAULT = "ملصق العبوة (قراءة آلية - بانتظار مراجعة المدير)"
+PRODUCT_INFO_TEXT_FIELDS = ("specs", "features", "benefits", "suitable_for", "limits")
+
+PRODUCT_INFO_INSTRUCTION = """
+أنت مدقق معلومات منتجات لمحل «سوق الزينة».
+اقرأ صورة عبوة/ملصق المنتج المرفقة واستخرج فقط النصوص المطبوعة بوضوح على العبوة أو الملصق
+في كائن JSON مطابق تماماً للهيكل الآتي:
+{{
+  "product_name_on_label": "الاسم المطبوع على العبوة أو فارغ",
+  "specs": "المواصفات المطبوعة مثل المقاس/الوزن/القدرة/المكونات أو فارغ",
+  "features": "المميزات المذكورة نصاً على العبوة أو فارغ",
+  "benefits": "الفوائد المذكورة نصاً على العبوة أو فارغ",
+  "suitable_for": "الاستخدامات أو الأنواع المذكورة نصاً على العبوة أو فارغ",
+  "limits": "التحذيرات والحدود المطبوعة على العبوة أو فارغ",
+  "not_shown": ["ما لم يظهر على العبوة ولا يمكن تأكيده"]
+}}
+
+القواعد الصارمة:
+1. لا تستنتج ولا تخمّن ولا تضف أي معلومة غير مطبوعة على الصورة؛ إن لم تظهر اترك الحقل فارغاً.
+2. لا تكتب أسعاراً ولا أسماء متاجر ولا تقييمات.
+3. انقل البيانات بالنص العربي كما هو تقريباً دون مبالغة أو تسويق.
+4. اسم المنتج المتوقع من تعليق المدير (للمساعدة في الربط فقط): {product_hint}
+"""
+
+
+def parse_product_info_caption(caption):
+    """تحديد ما إذا كان تعليق صورة المدير يطلب مسودة معلومات منتج.
+
+    يعيد (is_product_draft, product_hint). الافتراضي لأي صورة بلا هذا التعليق يبقى فاتورة.
+    """
+    raw = " ".join(str(caption or "").strip().split())
+    if not raw:
+        return False, ""
+    tokens = raw.split()
+    norm_tokens = [normalize_arabic(token).strip(":：-") for token in tokens]
+    prefix_len = 0
+    if (
+        len(norm_tokens) >= 2
+        and norm_tokens[0] in ("معلومات", "بيانات")
+        and norm_tokens[1] == "منتج"
+    ):
+        prefix_len = 2
+    elif norm_tokens[0] in ("منتج", "product"):
+        prefix_len = 1
+    else:
+        return False, ""
+    hint = " ".join(tokens[prefix_len:]).strip().lstrip(":：-").strip()
+    return True, hint
+
+
+def normalize_product_info_data(data, product_hint=""):
+    """تطبيع حقول مسودة معلومات المنتج وإجبارها على حالة «قيد المراجعة»."""
+    if not isinstance(data, dict):
+        return None
+    info = {}
+    for key in PRODUCT_INFO_TEXT_FIELDS:
+        value = data.get(key)
+        if isinstance(value, list):
+            value = "، ".join(str(part).strip() for part in value if str(part).strip())
+        info[key] = " ".join(str(value or "").split())
+
+    label_name = " ".join(
+        str(data.get("product_name_on_label") or data.get("product_name") or "").split()
+    )
+    hint = " ".join(
+        str(product_hint or data.get("product_hint") or label_name or "").split()
+    )
+    not_shown_raw = data.get("not_shown")
+    if isinstance(not_shown_raw, str):
+        not_shown_raw = [not_shown_raw]
+    if not isinstance(not_shown_raw, list):
+        not_shown_raw = []
+    not_shown = []
+    for entry in not_shown_raw:
+        text = " ".join(str(entry or "").split())
+        if text and text not in not_shown:
+            not_shown.append(text)
+        if len(not_shown) >= 8:
+            break
+
+    info["product_hint"] = hint
+    info["product_name_on_label"] = label_name
+    info["info_source"] = PRODUCT_INFO_SOURCE_DEFAULT
+    info["review_status"] = PRODUCT_INFO_REVIEW_STATUS
+    info["not_shown"] = not_shown
+    return info
+
+
+def parse_product_info_image(
+    img_bytes,
+    img_mime="image/jpeg",
+    *,
+    product_hint="",
+    gemini_client=None,
+    vision_models=None,
+    total_budget=None,
+    per_model_timeout=None,
+):
+    """قراءة صورة عبوة منتج عبر Gemini واستخراج ما هو مطبوع عليها فقط."""
+    if not gemini_client:
+        return None, "مفتاح GEMINI_API_KEY غير مضبوط بالسيرفر."
+    if genai_types is None:
+        return None, "مكتبة google-genai غير متاحة في بيئة التشغيل."
+
+    prompt = PRODUCT_INFO_INSTRUCTION.format(
+        product_hint=(product_hint or "غير محدد")
+    )
+    models = tuple(dict.fromkeys(vision_models or DEFAULT_VISION_MODELS))
+    budget = float(total_budget or PARSE_TOTAL_BUDGET_SECONDS)
+    per_model_cap = float(per_model_timeout or PER_MODEL_TIMEOUT_SECONDS)
+    deadline = time.monotonic() + max(2.0, budget)
+    last_err = ""
+
+    for model_name in models:
+        remaining = deadline - time.monotonic()
+        if remaining < 1.0:
+            last_err = last_err or "انتهت المهلة المخصصة لقراءة صورة المنتج."
+            break
+
+        attempt_timeout = min(per_model_cap, max(1.0, remaining))
+        attempt_started = time.monotonic()
+        try:
+            parts = [
+                genai_types.Part.from_text(text=prompt),
+                genai_types.Part.from_bytes(
+                    data=img_bytes, mime_type=img_mime or "image/jpeg"
+                ),
+            ]
+            config_kwargs = {
+                "response_mime_type": "application/json",
+                "temperature": 0.0,
+            }
+            http_opts = build_gemini_http_options(attempt_timeout, attempts=1)
+            if http_opts is not None:
+                config_kwargs["http_options"] = http_opts
+            try:
+                gen_config = genai_types.GenerateContentConfig(**config_kwargs)
+            except Exception:
+                config_kwargs.pop("http_options", None)
+                gen_config = genai_types.GenerateContentConfig(**config_kwargs)
+
+            resp = gemini_client.models.generate_content(
+                model=model_name,
+                contents=[genai_types.Content(role="user", parts=parts)],
+                config=gen_config,
+            )
+            raw_text = (resp.text or "").strip()
+            if not raw_text:
+                last_err = "رد فارغ من النموذج."
+                print(
+                    f"PRODUCT_INFO_GEMINI_EMPTY model={model_name} "
+                    f"elapsed={time.monotonic() - attempt_started:.2f}s",
+                    flush=True,
+                )
+                continue
+
+            data = json.loads(_clean_json_block(raw_text))
+            normalized = normalize_product_info_data(
+                data, product_hint=product_hint
+            )
+            if normalized is not None:
+                print(
+                    f"PRODUCT_INFO_GEMINI_OK model={model_name} "
+                    f"elapsed={time.monotonic() - attempt_started:.2f}s",
+                    flush=True,
+                )
+                return normalized, None
+            last_err = "تعذر تطبيع بيانات المنتج."
+        except Exception as e:
+            last_err = safe_error_summary(e)
+            print(
+                f"PRODUCT_INFO_OCR_ERROR ({model_name}) "
+                f"elapsed={time.monotonic() - attempt_started:.2f}s: "
+                f"{last_err}",
+                flush=True,
+            )
+            if "429" in last_err:
+                return (
+                    None,
+                    "⚠️ تم الوصول للحد المؤقت لطلبات فحص الصور المجاني. "
+                    "برجاء الانتظار دقيقة واحدة وإعادة المحاولة.",
+                )
+            continue
+
+    return None, f"تعذر قراءة صورة المنتج بوضوح (السبب التقني: {last_err})"
+
+
+def _draft_result(
+    ok,
+    message,
+    *,
+    matched_product="",
+    updated_fields=None,
+    sheet="",
+    raw="",
+):
+    return {
+        "ok": bool(ok),
+        "message": str(message or ""),
+        "matched_product": str(matched_product or ""),
+        "updated_fields": list(updated_fields or []),
+        "sheet": str(sheet or ""),
+        "raw": str(raw or ""),
+    }
+
+
+def forward_product_info_draft(
+    product_info,
+    img_bytes=None,
+    img_mime="image/jpeg",
+    *,
+    product_hint="",
+    webhook_url=None,
+    timeout=None,
+):
+    """إرسال مسودة معلومات المنتج إلى Apps Script لتحديث صف المخزون المطابق."""
+    if not webhook_url:
+        return _draft_result(
+            False, "رابط ORDER_WEBHOOK_URL غير مضبوط في متغيرات البيئة."
+        )
+    info_obj = product_info if isinstance(product_info, dict) else {}
+    hint = " ".join(
+        str(product_hint or info_obj.get("product_hint") or "").split()
+    )
+    if not hint and info_obj.get("product_name_on_label"):
+        hint = " ".join(str(info_obj.get("product_name_on_label")).split())
+    if not hint:
+        return _draft_result(False, "اسم المنتج غير محدد في تعليق الصورة أو الملصق.")
+
+    payload_info = {
+        key: info_obj.get(key, "")
+        for key in PRODUCT_INFO_TEXT_FIELDS
+        if str(info_obj.get(key) or "").strip()
+    }
+    payload_info["product_name_on_label"] = info_obj.get(
+        "product_name_on_label", ""
+    )
+    payload_info["info_source"] = (
+        info_obj.get("info_source") or PRODUCT_INFO_SOURCE_DEFAULT
+    )
+    payload_info["review_status"] = PRODUCT_INFO_REVIEW_STATUS
+
+    payload = json.dumps(
+        {
+            "type": "product_info_draft",
+            "product_hint": hint,
+            "info": payload_info,
+            "image_base64": (
+                base64.b64encode(img_bytes).decode("utf-8") if img_bytes else ""
+            ),
+            "image_mime": img_mime or "image/jpeg",
+        }
+    ).encode("utf-8")
+
+    try:
+        req = Request(
+            webhook_url,
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "Mozilla/5.0",
+            },
+            method="POST",
+        )
+        effective_timeout = float(
+            timeout if timeout is not None else FORWARD_TIMEOUT_SECONDS
+        )
+        with urlopen(req, timeout=max(2.0, effective_timeout)) as resp:
+            body = resp.read().decode("utf-8", errors="replace").strip()
+    except Exception as e:
+        error_detail = safe_error_summary(e)
+        if hasattr(e, "read"):
+            try:
+                error_detail += " | " + e.read().decode(
+                    "utf-8", errors="replace"
+                )[:300]
+            except Exception:
+                pass
+        print(
+            "PRODUCT_INFO_FORWARD_ERROR:", safe_error_summary(e), flush=True
+        )
+        return _draft_result(False, error_detail, raw=error_detail)
+
+    print("PRODUCT_INFO_FWD_RES:", body, flush=True)
+
+    try:
+        parsed = json.loads(body) if body else None
+    except Exception:
+        parsed = None
+    if not isinstance(parsed, dict):
+        return _draft_result(
+            False,
+            f"رد غير صالح من Apps Script: {body[:160]}",
+            raw=body,
+        )
+    if parsed.get("status") != "success":
+        return _draft_result(
+            False,
+            parsed.get("message") or body[:160],
+            raw=body,
+        )
+
+    updated_fields = parsed.get("updated_fields")
+    if not isinstance(updated_fields, list):
+        updated_fields = []
+    matched_product = str(
+        parsed.get("matched_product") or parsed.get("matched") or ""
+    ).strip()
+    sheet = str(parsed.get("sheet") or "المخزون")
+    message = (
+        parsed.get("message")
+        or f"تم حفظ المسودة في صف «{matched_product or hint}» بتبويب «{sheet}»."
+    )
+    return _draft_result(
+        True,
+        message,
+        matched_product=matched_product,
+        updated_fields=updated_fields,
+        sheet=sheet,
+        raw=body,
+    )
+
+
+def build_product_info_failure_help():
+    """خطوات الإصلاح عند فشل قراءة صورة المنتج أو حفظ مسودتها."""
+    return (
+        "🛠 *خطوات الإصلاح:*\n"
+        "1. تأكد من ضبط `ORDER_WEBHOOK_URL` في متغيرات بيئة الخادم (Vercel / Render) "
+        "وأنه رابط `/exec` الخاص بنشر Web App.\n"
+        "2. حدّث سكربت `purchase_invoices_sheet.gs` بنسخة تدعم `product_info_draft` "
+        "ثم انشره عبر Deploy ← Manage deployments ← New version.\n"
+        "3. تأكد من وجود المنتج بنفس اسمه في تبويب «المخزون» (أو اكتب اسمه في تعليق الصورة "
+        "بعد كلمة «منتج»)، وأن `GEMINI_API_KEY` صالح لقراءة الصورة."
+    )
+
+
+def format_product_info_draft_summary(info, forward_result=None, product_hint=""):
+    """صياغة ملخص مسودة معلومات المنتج للمدير مع حالة الحفظ الصادقة."""
+    info = info if isinstance(info, dict) else {}
+    title = (
+        info.get("product_name_on_label")
+        or product_hint
+        or info.get("product_hint")
+        or "منتج"
+    )
+    lines = [
+        "🧾 *مسودة معلومات المنتج من الصورة*",
+        f"📦 *الاسم الموجود على الصورة/التعليق:* {title}",
+    ]
+    labels = (
+        ("specs", "المواصفات"),
+        ("features", "المميزات"),
+        ("benefits", "الفوائد"),
+        ("suitable_for", "يناسب"),
+        ("limits", "حدود وتنبيهات"),
+    )
+    extracted = False
+    for key, label in labels:
+        value = " ".join(str(info.get(key) or "").split())
+        if value:
+            lines.append(f"• *{label}:* {value[:400]}")
+            extracted = True
+    if not extracted:
+        lines.append("• لم تُستخرج أي تفاصيل مقروءة من الصورة.")
+
+    not_shown = info.get("not_shown") or []
+    if isinstance(not_shown, list) and not_shown:
+        lines.append(
+            "ℹ️ *لم يظهر على العبوة/الملصق:* "
+            + "، ".join(str(x) for x in not_shown[:6])[:300]
+        )
+
+    if isinstance(forward_result, dict):
+        if forward_result.get("ok"):
+            matched = forward_result.get("matched_product") or info.get(
+                "product_hint"
+            )
+            sheet_name = forward_result.get("sheet") or "المخزون"
+            lines.append(
+                f"\n💾 تم حفظ البيانات كمسودة في صف «{matched}» بتبويب "
+                f"«{sheet_name}» بحالة *«{PRODUCT_INFO_REVIEW_STATUS}»*."
+            )
+            lines.append(
+                "🔒 لن تظهر هذه البيانات للعملاء حتى تعتمدها: راجع الأعمدة "
+                "(مميزات / فوائد / يناسب / حدود وتنبيهات / مواصفات الغلاف) "
+                "ثم اكتب «معتمد» في عمود «حالة المراجعة»."
+            )
+        else:
+            reason = forward_result.get("message") or "سبب غير معروف"
+            lines.append(
+                "\n❌ *لم يتم حفظ المسودة في تبويب «المخزون».*\n"
+                f"السبب: {reason}"
+            )
+            lines.append(build_product_info_failure_help())
+    return "\n".join(lines)
+
+
+def build_product_info_unexpected_error_reply(error):
+    detail = (
+        safe_error_summary(error, limit=300) if error is not None else "سبب غير معروف"
+    )
+    return (
+        "❌ حدث خطأ غير متوقع أثناء معالجة صورة المنتج ولم تُحفظ أي تعديلات.\n"
+        f"السبب التقني: {detail}\n\n"
+        f"{build_product_info_failure_help()}"
+    )
+
+
+def handle_product_info_draft(
+    img_bytes,
+    img_mime="image/jpeg",
+    *,
+    product_hint="",
+    gemini_client=None,
+    webhook_url=None,
+    vision_models=None,
+    deadline=None,
+):
+    """المسار الكامل: قراءة صورة المنتج ثم حفظ مسودتها في صف المخزون."""
+    started = time.monotonic()
+    parse_budget = PARSE_TOTAL_BUDGET_SECONDS
+    if deadline is not None:
+        remaining = deadline - started
+        if remaining <= 6.0:
+            parse_budget = max(2.0, remaining - 3.0)
+        else:
+            parse_budget = max(
+                4.0,
+                min(PARSE_TOTAL_BUDGET_SECONDS, remaining - FORWARD_TIMEOUT_SECONDS),
+            )
+
+    info_json, err = parse_product_info_image(
+        img_bytes,
+        img_mime or "image/jpeg",
+        product_hint=product_hint,
+        gemini_client=gemini_client,
+        vision_models=vision_models,
+        total_budget=parse_budget,
+    )
+    if err or not info_json:
+        error_text = err or "تعذر قراءة صورة المنتج."
+        reply = (
+            f"❌ تعذر قراءة معلومات المنتج من الصورة:\n{error_text}\n\n"
+            f"{build_product_info_failure_help()}"
+        )
+        print(
+            f"PRODUCT_INFO_PARSE_FAILED elapsed={time.monotonic() - started:.2f}s "
+            f"error={error_text[:160]}",
+            flush=True,
+        )
+        return {
+            "ok": False,
+            "stage": "parse",
+            "error": error_text,
+            "reply": reply,
+            "info": None,
+            "forward": None,
+        }
+
+    if not any(str(info_json.get(key) or "").strip() for key in PRODUCT_INFO_TEXT_FIELDS):
+        error_text = "لم تظهر تفاصيل مقروءة على العبوة/الملصق."
+        reply = format_product_info_draft_summary(
+            info_json, None, product_hint=product_hint
+        )
+        reply += (
+            "\n\nℹ️ لم يُعدَّل تبويب المخزون لأن الصورة لم تحتوِ تفاصيل جديدة؛ "
+            "أعد إرسال صورة أوضح للعبوة أو أدخل البيانات يدوياً بعد التأكد من المصدر."
+        )
+        return {
+            "ok": False,
+            "stage": "parse",
+            "error": error_text,
+            "reply": reply,
+            "info": info_json,
+            "forward": None,
+        }
+
+    forward_timeout = FORWARD_TIMEOUT_SECONDS
+    if deadline is not None:
+        remaining_after_parse = deadline - time.monotonic()
+        forward_timeout = max(
+            3.0, min(FORWARD_TIMEOUT_SECONDS, remaining_after_parse)
+        )
+
+    forward_result = forward_product_info_draft(
+        info_json,
+        img_bytes,
+        img_mime or "image/jpeg",
+        product_hint=product_hint,
+        webhook_url=webhook_url,
+        timeout=forward_timeout,
+    )
+    reply = format_product_info_draft_summary(
+        info_json, forward_result, product_hint=product_hint
+    )
+    ok = bool(forward_result.get("ok"))
+    print(
+        f"PRODUCT_INFO_DONE ok={ok} elapsed={time.monotonic() - started:.2f}s",
+        flush=True,
+    )
+    return {
+        "ok": ok,
+        "stage": "forward",
+        "error": "" if ok else forward_result.get("message", ""),
+        "reply": reply,
+        "info": info_json,
+        "forward": forward_result,
+    }
 
 
 def _clean_json_block(raw_text):

@@ -1755,12 +1755,297 @@ def build_scoped_catalog_reply(
         image_urls = extract_product_image_urls(img_value) if img_value else []
         if image_urls:
             line += f"\n   🖼️ صورة المنتج: {image_urls[0]}"
+        # مميزات وفوائد ومواصفات موثقة من الشيت (بدون اختراع)
+        desc = format_product_info_inline(it, max_len=240)
+        if desc:
+            line += f"\n   ℹ️ {desc}"
         lines.append(line)
     if len(selected) > len(shown):
         lines.append(
             f"… و{len(selected) - len(shown)} صنف آخر داخل نفس النطاق "
             "(تواصل مع الإدارة للتفاصيل)."
         )
+    lines.append(f"\nللحجز والاستفسار المباشر:\n{link}")
+    return "\n".join(lines)
+
+
+# ==========================================
+# معلومات المنتجات الموثقة (المميزات/الفوائد/الحدود) — معتمدة فقط
+# ==========================================
+
+_PRODUCT_INFO_REVIEW_NEGATIVE = (
+    "غير معتمد",
+    "غير معتمده",
+    "مرفوض",
+    "rejected",
+    "internal review",
+    "internal_review",
+    "pending",
+    "draft",
+    "مسوده",
+    "قيد المراجعه",
+)
+
+_PRODUCT_INFO_REVIEW_POSITIVE = (
+    "معتمد",
+    "معتمده",
+    "approved",
+)
+
+
+def is_product_info_approved(item):
+    """هل معلومات المنتج الإضافية معتمدة للعرض للعميل؟ (فارغ = معتمد للتوافق القديم)."""
+    if not isinstance(item, dict):
+        return False
+    raw_status = str(item.get("review_status") or "").strip()
+    if not raw_status:
+        return True
+    status = normalize_arabic(raw_status)
+    if any(marker in status for marker in _PRODUCT_INFO_REVIEW_NEGATIVE):
+        return False
+    return any(marker in status for marker in _PRODUCT_INFO_REVIEW_POSITIVE)
+
+
+def get_product_info(item):
+    """إرجاع حقول معلومات المنتج الجديدة بعد فحص حالة المراجعة (بدون اختراع)."""
+    if not isinstance(item, dict) or not is_product_info_approved(item):
+        return {}
+    info = {}
+    for key in ("features", "benefits", "suitable_for", "limits", "info_source"):
+        value = " ".join(str(item.get(key) or "").split())
+        if value:
+            info[key] = value
+    return info
+
+
+def format_product_info_inline(item, max_len=240):
+    """نص مختصر لمميزات ومواصفات الصنف من الشيت (بدون اختراع)."""
+    if not isinstance(item, dict):
+        return ""
+    info = get_product_info(item)
+    specs = " ".join(str(item.get("specs") or "").split())
+    notes = " ".join(str(item.get("notes") or "").split())
+    parts = []
+    if specs:
+        parts.append(f"مواصفات: {specs}")
+    if info.get("features"):
+        parts.append(f"مميزات: {info['features']}")
+    if info.get("benefits"):
+        parts.append(f"فوائد: {info['benefits']}")
+    if info.get("suitable_for"):
+        parts.append(f"يناسب: {info['suitable_for']}")
+    if info.get("limits"):
+        parts.append(f"تنبيهات: {info['limits']}")
+    if notes:
+        parts.append(f"ملاحظات: {notes}")
+    text = " | ".join(parts)
+    if max_len and len(text) > max_len:
+        text = text[:max_len].rstrip() + "…"
+    return text
+
+
+# ==========================================
+# حارس «مميزات/فوائد/مواصفات المنتج» (حتمي من الشيت الموثق)
+# ==========================================
+
+_PRODUCT_FEATURE_SINGLE_CUES = (
+    "مميزات", "مميزاته", "مميزاتها", "ميزات", "ميزه", "ميزته", "ميزتها",
+    "فوائد", "فوائده", "فوائدها", "فوايد", "فائده", "فايدته", "فايدتها",
+    "مواصفات", "مواصفته", "مواصفاتها", "عيوب", "عيوبه", "عيوبها", "عيب", "عيبه",
+    "مقارنه", "specs", "features", "benefits",
+)
+
+_PRODUCT_FEATURE_PHRASE_CUES = tuple(
+    normalize_arabic(phrase)
+    for phrase in (
+        "ايه الفرق", "الفرق بين", "قارن بين", "قارن", "ايه مميزات",
+        "ايه فوائد", "ايه عيوب", "ايه مواصفات",
+        "يناسب ايه", "يناسب ايش", "يناسب لمين", "مناسب لايه", "مناسب لاي",
+        "مناسب لمين", "ينفع لايه", "ينفع لاي",
+        "بيستخدم في ايه", "بيستعمل في ايه", "استخدامه ايه", "استعماله ايه",
+        "ازاي بيشتغل", "كيف بيشتغل", "بيشتغل ازاي", "بيوفر ايه",
+        "فايدته ايه", "فايدتها ايه", "مكوناته ايه",
+    )
+)
+
+_PRODUCT_FEATURE_CUE_TOKENS = frozenset().union(
+    *(token_forms(word) for word in _PRODUCT_FEATURE_SINGLE_CUES)
+)
+
+# صيغ الشكوى التشخيصية التي لا يجب أن يختطفها حارس المميزات (مثل «عندي عيب في الفلتر»).
+_PRODUCT_FEATURE_COMPLAINT_PATTERNS = tuple(
+    normalize_arabic(phrase)
+    for phrase in (
+        "عندي عيب", "عندي عيوب", "فيه عيب", "فيها عيب", "حصل عيب",
+        "ظهر عيب", "عيب في", "عيوب في", "عندي مشكله", "فيه مشكله",
+    )
+)
+
+# إشارات صريحة لا تُلغى حتى لو وُجدت صيغة شكوى.
+_PRODUCT_FEATURE_STRONG_CUES = tuple(
+    normalize_arabic(phrase)
+    for phrase in (
+        "مميزات", "ميزات", "فوائد", "فوايد", "مواصفات", "مقارنه", "الفرق بين", "قارن",
+    )
+)
+
+
+def _product_feature_token_is_cue(token):
+    forms = token_forms(token)
+    if token.startswith(("و", "ف")) and len(token) > 2:
+        forms |= token_forms(token[1:])
+    return bool(forms & _PRODUCT_FEATURE_CUE_TOKENS)
+
+
+def is_product_features_intent(query):
+    """هل السؤال صراحةً عن مميزات/فوائد/مواصفات/مقارنة منتج؟"""
+    norm = normalize_arabic(query or "")
+    if not norm:
+        return False
+    if any(cue in norm for cue in _PRODUCT_FEATURE_STRONG_CUES):
+        return True
+    if any(pattern in norm for pattern in _PRODUCT_FEATURE_COMPLAINT_PATTERNS):
+        return False
+    if any(phrase in norm for phrase in _PRODUCT_FEATURE_PHRASE_CUES):
+        return True
+    return any(
+        _product_feature_token_is_cue(token) for token in norm.split()
+    )
+
+
+def _strip_product_feature_cues(text):
+    norm = normalize_arabic(text or "")
+    if not norm:
+        return ""
+    tokens = [
+        token
+        for token in norm.split()
+        if not _product_feature_token_is_cue(token)
+    ]
+    return " ".join(tokens)
+
+
+def _score_product_info_match(cleaned_query, item):
+    if not cleaned_query or not isinstance(item, dict):
+        return 0.0
+    product = str(item.get("product") or "").strip()
+    if not product:
+        return 0.0
+    aliases = str(item.get("aliases") or "")
+    q_norm = normalize_arabic(cleaned_query)
+    hay_norm = normalize_arabic(product + " " + aliases)
+    if not q_norm or not hay_norm:
+        return 0.0
+    score = 0.0
+    if len(q_norm) >= 3 and q_norm in hay_norm:
+        score += 30.0
+    else:
+        for part in re.split(r"[,،;؛/\n]+", product + "\n" + aliases):
+            part_norm = normalize_arabic(part)
+            if len(part_norm) >= 3 and part_norm in q_norm:
+                score += 18.0
+                break
+    q_distinct, q_weak = _image_match_token_sets(cleaned_query)
+    item_distinct, item_weak = _image_match_token_sets(product + " " + aliases)
+    if q_distinct and item_distinct:
+        overlap = q_distinct & item_distinct
+        if overlap:
+            score += min(len(overlap), 4) * 6.0
+    if q_weak and item_weak:
+        weak_overlap = q_weak & item_weak
+        if weak_overlap:
+            score += min(len(weak_overlap), 3) * 2.0
+    return score
+
+
+def _find_product_info_matches(items, query, history=None, limit=3):
+    if not items or not query:
+        return []
+    cleaned = _strip_product_feature_cues(query)
+    distinct, weak = _image_match_token_sets(cleaned)
+    candidate_queries = [cleaned] if (distinct or weak) else []
+    if not candidate_queries and history:
+        for content in _history_texts(history, ("user", "human"), max_messages=12):
+            hist_cleaned = _strip_product_feature_cues(content)
+            h_distinct, h_weak = _image_match_token_sets(hist_cleaned)
+            if hist_cleaned and (h_distinct or h_weak):
+                candidate_queries.append(hist_cleaned)
+                if len(candidate_queries) >= 4:
+                    break
+
+    for candidate in candidate_queries:
+        scored = []
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            score = _score_product_info_match(candidate, item)
+            if score >= 4.0:
+                scored.append((score, 1 if item.get("available") else 0, -idx, item))
+        if scored:
+            scored.sort(key=lambda row: (row[0], row[1], row[2]), reverse=True)
+            return [row[3] for row in scored[: max(1, int(limit or 3))]]
+    return []
+
+
+def build_product_features_reply(
+    items,
+    shop_url=DEFAULT_SHOP_WHATSAPP,
+    query="",
+    history=None,
+):
+    """رد مباشر من حقول الشيت الموثقة (مميزات/فوائد/مواصفات/حدود) بدون اختراع.
+
+    يعيد None إن لم يكن السؤال عن مميزات منتج أو لم يطابق صنفاً محدداً،
+    حتى لا يختطف الأسئلة العادية أو أسئلة التوفر/السعر/الرعاية.
+    """
+    if not query or not items:
+        return None
+    if not is_product_features_intent(query):
+        return None
+    matches = _find_product_info_matches(items, query, history=history, limit=3)
+    if not matches:
+        return None
+
+    link = _shop_whatsapp_link(shop_url)
+    prefix = _welcome_prefix(history, "🐠")
+    lines = [f"{prefix}معلومات الأصناف الموثقة من قائمة المخزون:"]
+    for it in matches:
+        status = str(
+            it.get("status")
+            or ("متوفر" if it.get("available") else "غير متوفر")
+        ).strip()
+        lines.append(
+            f"▫️ *{it.get('product', '')}* — السعر: *{format_item_price(it)}* "
+            f"— الحالة: *{status}*"
+        )
+        info = get_product_info(it)
+        specs = " ".join(str(it.get("specs") or "").split())
+        notes = " ".join(str(it.get("notes") or "").split())
+        detail_lines = []
+        if specs:
+            detail_lines.append(f"   ℹ️ المواصفات: {specs[:220]}")
+        if info.get("features"):
+            detail_lines.append(f"   ✨ المميزات: {info['features'][:300]}")
+        if info.get("benefits"):
+            detail_lines.append(f"   ✅ الفوائد: {info['benefits'][:300]}")
+        if info.get("suitable_for"):
+            detail_lines.append(f"   🎯 يناسب: {info['suitable_for'][:200]}")
+        if info.get("limits"):
+            detail_lines.append(
+                f"   ⚠️ حدود وتنبيهات: {info['limits'][:250]}"
+            )
+        if notes:
+            detail_lines.append(f"   📝 ملاحظات: {notes[:220]}")
+        image_urls = get_item_image_urls(it)
+        if image_urls:
+            detail_lines.append(f"   🖼️ صورة المنتج: {image_urls[0]}")
+        if detail_lines:
+            lines.extend(detail_lines)
+        else:
+            lines.append(
+                "   ℹ️ لا توجد مواصفات أو مميزات موثقة إضافية مسجلة لهذا الصنف "
+                "حالياً (المتاح: الاسم والسعر والحالة)."
+            )
     lines.append(f"\nللحجز والاستفسار المباشر:\n{link}")
     return "\n".join(lines)
 
@@ -2173,6 +2458,13 @@ def parse_inventory_csv(csv_text, today=None, skip_invalid_expiry=False):
                 "images": image_urls,
                 "specs": clean.get(_norm_header_key("مواصفات الغلاف"), ""),
                 "aliases": clean.get(_norm_header_key("أسماء بديلة"), ""),
+                "features": clean.get(_norm_header_key("مميزات"), ""),
+                "benefits": clean.get(_norm_header_key("فوائد"), ""),
+                "suitable_for": clean.get(_norm_header_key("يناسب"), ""),
+                "limits": clean.get(_norm_header_key("حدود وتنبيهات"), ""),
+                "info_source": clean.get(_norm_header_key("مصدر المعلومات"), ""),
+                "review_status": clean.get(_norm_header_key("حالة المراجعة"), ""),
+                "reviewed_at": clean.get(_norm_header_key("تاريخ المراجعة"), ""),
             }
         )
 
@@ -3044,6 +3336,17 @@ def format_inventory_text(items, max_chars=60000):
         note_str = f" ({notes})" if notes else ""
         spec_str = f" [مواصفات: {specs[:80]}]" if specs else ""
         alias_str = f" [أسماء بديلة: {aliases[:120]}]" if aliases else ""
+        info = get_product_info(it)
+        info_parts = []
+        if info.get("features"):
+            info_parts.append(f"مميزات: {info['features'][:100]}")
+        if info.get("benefits"):
+            info_parts.append(f"فوائد: {info['benefits'][:100]}")
+        if info.get("suitable_for"):
+            info_parts.append(f"يناسب: {info['suitable_for'][:60]}")
+        if info.get("limits"):
+            info_parts.append(f"تنبيهات: {info['limits'][:90]}")
+        info_str = f" [{'؛ '.join(info_parts)}]" if info_parts else ""
         image_urls = get_item_image_urls(it) if it.get("available") else []
         if len(image_urls) > 1:
             image_str = f" [صور متاحة: {len(image_urls)}]"
@@ -3054,7 +3357,7 @@ def format_inventory_text(items, max_chars=60000):
 
         lines.append(
             f"- [{category}] {product} | السعر: {price} ج | الحالة: {status}"
-            f"{note_str}{spec_str}{alias_str}{image_str}"
+            f"{note_str}{spec_str}{info_str}{alias_str}{image_str}"
         )
 
     return "\n".join(lines)[:max_chars] or "لا توجد منتجات مسجلة حالياً."
@@ -3152,11 +3455,31 @@ def _inventory_prompt_line(item, *, compact=False):
     category = " ".join(str(item.get("category") or "عام").split())[:60]
     status = " ".join(str(item.get("status") or ("متوفر" if item.get("available") else "غير متوفر")).split())[:60]
     price = format_item_price(item)
+    info = get_product_info(item)
     base = f"- [{category}] {product} | السعر: {price} | الحالة: {status}"
-    if compact:
-        return base
     notes = " ".join(str(item.get("notes") or "").split())
+    specs = " ".join(str(item.get("specs") or "").split())
     aliases = " ".join(str(item.get("aliases") or "").split())
+    if compact:
+        if specs:
+            base += f" | مواصفات: {specs[:50]}"
+        if info.get("features"):
+            base += f" | مميزات: {info['features'][:60]}"
+        elif info.get("benefits"):
+            base += f" | فوائد: {info['benefits'][:60]}"
+        return base
+    if specs:
+        base += f" | مواصفات: {specs[:120]}"
+    if info.get("features"):
+        base += f" | مميزات: {info['features'][:110]}"
+    if info.get("benefits"):
+        base += f" | فوائد: {info['benefits'][:110]}"
+    if info.get("suitable_for"):
+        base += f" | يناسب: {info['suitable_for'][:80]}"
+    if info.get("limits"):
+        base += f" | حدود وتنبيهات: {info['limits'][:100]}"
+    if info.get("info_source"):
+        base += f" | مصدر: {info['info_source'][:60]}"
     if notes:
         base += f" | ملاحظات: {notes[:110]}"
     if aliases:

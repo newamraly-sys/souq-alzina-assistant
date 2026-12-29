@@ -74,7 +74,8 @@ HONEST_SALES_RULES = """1. افهم احتياج العميل أولاً (اله
 6. المعلومة الصحيحة الكاملة مجانية دائماً، سواء اشترى العميل أم لا، وفي كل القنوات وبنفس الجودة.
 7. الصدق في التوفر والأسعار: المصدر الوحيد هو قائمة المخزون الحالية؛ لا تخترع سعراً أو توفّراً أو خصماً أو مواصفة، ولا تستنتج سعراً من التكلفة أو منتجات مشابهة، ولا تكشف أسعار الشراء أو الهوامش. إن لم يكن الصنف أو السعر مسجلاً فقل ذلك بوضوح («غير مسجل في قائمة المخزون الحالية / يؤكد من الإدارة»).
 8. لا تدّعِ وجود خدمات أو منتجات أو فروع أو أرقام أو مواعيد أو سياسات غير موجودة في بطاقة المحل أو قائمة المخزون، ولا تضف شروطاً أو رسوماً أو مدداً من عندك.
-9. المنتجات غير المناسبة لا تُعرض ولا تُرشَّح حتى لو كانت متوفرة."""
+9. المنتجات غير المناسبة لا تُعرض ولا تُرشَّح حتى لو كانت متوفرة.
+10. عند ذكر مميزات/فوائد منتج أو مقارنته بمنتج آخر، اذكر فقط ما هو مسجل في قائمة المخزون (مواصفات الغلاف/ملاحظات) أو ما ورد في مقاطع قاعدة المعرفة المرفقة، مع ذكر المصدر عند الإمكان. لا تخترع مميزات أو فوائد أو أرقام أداء أو تواريخ صلاحية، ولا تصف منتجاً بأنه «الأفضل» أو «يضمن» نتيجة؛ وإن لم توجد تفاصيل موثقة للصنف فقل إن المتاح هو الاسم والسعر والمواصفات المسجلة فقط."""
 
 LIVE_ANIMALS_RULES = """- نبيع حياً: أسماك الزينة الحية وطيور الزينة الحية فقط، حسب ورودها في قائمة المخزون. أي سؤال عن توفرها يُجاب من القائمة، ولا تنفِ بيعها إذا غابت عن قائمة مؤقتة؛ التوفر يتغير يومياً ويؤكد من الإدارة.
 - القطط: للتبني فقط وليست للبيع؛ التبني مع الرعاية الكاملة للحيوان، وتوفر القطط للتبني وشروطه تؤكدهما الإدارة. لا تدّعِ توفر قطط للتبني أو شروطاً محددة.
@@ -216,7 +217,7 @@ def _append_unique(items: List[str], value: str, limit: int) -> None:
         items.append(value)
 
 
-def build_conversation_context(history: Any, max_chars: int = 800) -> str:
+def build_conversation_context(history: Any, max_chars: int = 1200) -> str:
     """تلخيص أهم ما ذكره العميل في سجل المحادثة (نوع الحيوان، العمر، الحوض، الميزانية، المشكلة).
 
     يُضاف إلى نهاية موجّه النظام حتى لا تضيع التفاصيل المهمة مع طول الحوار.
@@ -321,6 +322,123 @@ def build_conversation_context(history: Any, max_chars: int = 800) -> str:
     if problems:
         fact_lines.append("المشكلة/الأعراض المذكورة: " + "، ".join(problems) + ".")
 
+    # مستوى الخبرة المذكور صراحةً.
+    experience = ""
+    beginner_cues = (
+        "مبتد", "اول مره", "لاول مره", "جديد في", "جديده في",
+        "لسه هبدا", "معنديش خبره", "مفيش خبره", "مبتداش",
+    )
+    expert_cues = (
+        "خبير", "خبيره", "محترف", "محترفه", "عندي خبره",
+        "من سنوات", "من فتره طويله", "بقالي سنين", "من زمان",
+    )
+    for text in reversed(user_texts):
+        norm = normalize_arabic(text)
+        if any(cue in norm for cue in beginner_cues):
+            experience = "مبتدئ"
+            break
+        if any(cue in norm for cue in expert_cues):
+            experience = "خبير/محترف"
+            break
+    if experience:
+        fact_lines.append("مستوى الخبرة المذكور: " + experience + ".")
+
+    # نوع المياه/الحوض المذكور (يتطلب سياق حوض/سمك لتفادي الالتباس).
+    water_types: List[str] = []
+    water_context_cues = (
+        "حوض", "احواض", "اكواريوم", "مياه", "مايه", "مويه", "تانك",
+        "سمك", "اسماك", "شعاب", "reef", "saltwater", "freshwater", "فريش",
+    )
+    marine_cues = (
+        "مالح", "مالحه", "بحري", "بحريه", "سولت ووتر", "reef",
+        "شعاب مرجانيه",
+    )
+    freshwater_cues = ("عذب", "عذبه", "فريش ووتر", "freshwater")
+    planted_cues = ("نباتي", "نباتيه", "بلانتد", "planted")
+    for text in reversed(user_texts):
+        norm = normalize_arabic(text)
+        if not any(cue in norm for cue in water_context_cues):
+            continue
+        if any(cue in norm for cue in marine_cues):
+            _append_unique(water_types, "مالح/بحري", 2)
+        if any(cue in norm for cue in freshwater_cues):
+            _append_unique(water_types, "عذب", 2)
+        if any(cue in norm for cue in planted_cues):
+            _append_unique(water_types, "نباتي", 2)
+    if water_types:
+        fact_lines.append(
+            "نوع المياه/الحوض المذكور: " + "، ".join(water_types) + "."
+        )
+
+    # نية الشراء المذكورة صراحةً.
+    purchase_intent = ""
+    no_buy_cues = (
+        "مش هشتري", "مش ناوي اشتري", "مش ناويه اشتري",
+        "مجرد استفسار", "بس بستفسر", "مش للشراء",
+        "مش عايز اشتري", "مش عايزه اشتري",
+    )
+    buy_cues = (
+        "عايز اشتري", "عايزه اشتري", "هشتري", "نفسي اشتري",
+        "عايز اجيب", "عايزه اجيب", "حابب اشتري", "حابه اشتري",
+        "عايز اطلب", "عايزه اطلب", "ناوي اشتري", "نويه اشتري",
+    )
+    for text in reversed(user_texts):
+        norm = normalize_arabic(text)
+        if any(cue in norm for cue in no_buy_cues):
+            purchase_intent = "استفسار/معرفة فقط (لا نية شراء معلنة)"
+            break
+        if any(cue in norm for cue in buy_cues):
+            purchase_intent = "يرغب في الشراء"
+            break
+    if purchase_intent:
+        fact_lines.append("نية العميل المذكورة: " + purchase_intent + ".")
+
+    # عدد/أنواع الحيوانات المذكورة.
+    animal_counts: List[str] = []
+    count_animal_labels = (
+        (("قطط", "قط", "قطه"), "قطط"),
+        (("كلاب", "كلب"), "كلاب"),
+        (("طيور", "طير", "عصافير", "عصفور"), "طيور"),
+        (("سمكات", "سمكه", "سمك"), "أسماك"),
+        (("سلاحف", "سلحفاه"), "سلاحف"),
+        (("ارانب", "ارنب"), "أرانب"),
+        (("قوارض", "هامستر"), "قوارض/هامستر"),
+    )
+    dual_animal_labels = (
+        ("قطتين", "قطط"), ("قطتان", "قطط"),
+        ("كلبين", "كلاب"), ("كلبتين", "كلاب"),
+        ("طيرين", "طيور"), ("طيرتان", "طيور"),
+        ("سمكتين", "أسماك"), ("سمكتان", "أسماك"),
+        ("سلحفتين", "سلاحف"), ("سلحفتان", "سلاحف"),
+        ("ارنبين", "أرانب"), ("ارنبتين", "أرانب"),
+        ("هامسترين", "قوارض/هامستر"),
+    )
+    for text in reversed(user_texts):
+        norm = normalize_arabic(text)
+        match = re.search(
+            r"(?:عندي|عندنا|معايا|معي)\s+(\d+)\s*"
+            r"(قطط|قطه|قط|كلاب|كلب|طيور|طير|عصافير|عصفور|"
+            r"سمكات|سمكه|سمك|سلاحف|سلحفاه|ارانب|ارنب|قوارض|هامستر)",
+            norm,
+        )
+        if match:
+            label = next(
+                (
+                    lbl
+                    for keys, lbl in count_animal_labels
+                    if match.group(2) in keys
+                ),
+                match.group(2),
+            )
+            _append_unique(animal_counts, f"{match.group(1)} {label}", 3)
+        for dual_word, label in dual_animal_labels:
+            if dual_word in norm:
+                _append_unique(animal_counts, f"2 {label}", 3)
+    if animal_counts:
+        fact_lines.append(
+            "عدد/أنواع الحيوانات المذكورة: " + "، ".join(animal_counts) + "."
+        )
+
     # آخر رسالتين للعميل (للحفاظ على التفاصيل التي لم تلتقطها القواعد أعلاه).
     recent: List[str] = []
     for text in reversed(user_texts):
@@ -347,7 +465,7 @@ def build_conversation_context(history: Any, max_chars: int = 800) -> str:
     try:
         max_chars = max(120, int(max_chars))
     except (TypeError, ValueError):
-        max_chars = 800
+        max_chars = 1200
     if len(result) > max_chars:
         result = result[: max_chars - 1].rstrip() + "…"
     return result

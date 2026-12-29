@@ -27,6 +27,7 @@ from shared_core import (  # noqa: E402
     build_live_bird_reply,
     build_live_fish_reply,
     build_no_sale_animal_reply,
+    build_product_features_reply,
     build_prompt_inventory_text,
     build_scoped_catalog_reply,
     build_setup_guard_reply,
@@ -75,8 +76,11 @@ import invoice_core  # noqa: E402
 from invoice_core import (  # noqa: E402
     build_gemini_http_options,
     build_invoice_unexpected_error_reply,
+    build_product_info_unexpected_error_reply,
     check_webhook_health,
+    handle_product_info_draft,
     handle_purchase_invoice,
+    parse_product_info_caption,
 )
 
 app = Flask(__name__)
@@ -225,6 +229,11 @@ def get_direct_guard_reply(prompt, items, history=None):
     )
     if setup_reply:
         return setup_reply
+    features_reply = build_product_features_reply(
+        items, MAIN_SHOP_WHATSAPP, prompt, history=history
+    )
+    if features_reply:
+        return features_reply
     scoped_reply = build_scoped_catalog_reply(
         items, MAIN_SHOP_WHATSAPP, prompt, history=history
     )
@@ -1004,8 +1013,41 @@ def catch_all(path):
                             )
                             continue
 
+                        # تعليق يبدأ بـ «منتج» من المدير -> مسودة معلومات منتج من صورة العبوة
+                        is_product_draft, product_hint = parse_product_info_caption(
+                            caption
+                        )
+                        if is_admin and is_product_draft:
+                            send_whatsapp_text(
+                                sender,
+                                "⏳ جاري قراءة ملصق المنتج عبر محرك الرؤية المجاني...",
+                            )
+                            try:
+                                result = handle_product_info_draft(
+                                    img_bytes,
+                                    img_mime,
+                                    product_hint=product_hint,
+                                    gemini_client=gemini_client,
+                                    webhook_url=ORDER_WEBHOOK_URL,
+                                    vision_models=VISION_MODELS,
+                                    deadline=request_started + 46.0,
+                                )
+                                reply_text = (
+                                    result.get("reply")
+                                    or "تعذرت معالجة صورة المنتج."
+                                )
+                            except Exception as prod_err:
+                                print(
+                                    "PRODUCT_INFO_PROCESSING_ERROR:",
+                                    safe_error_summary(prod_err),
+                                    flush=True,
+                                )
+                                reply_text = build_product_info_unexpected_error_reply(
+                                    prod_err
+                                )
+                            send_whatsapp_text(sender, reply_text)
                         # إذا كان المرسل هو المدير (ولم يبدأ التعليق بـ "تشخيص") -> فحص الفاتورة وترحيلها
-                        if is_admin and not _norm_ar_text(caption).startswith("تشخيص"):
+                        elif is_admin and not _norm_ar_text(caption).startswith("تشخيص"):
                             send_whatsapp_text(
                                 sender,
                                 "⏳ جاري فحص الفاتورة بدقة عبر محرك الرؤية المجاني..."
